@@ -6,6 +6,32 @@ import (
 	"github.com/AlexxIT/go2rtc/internal/auth"
 )
 
+func TestValidateFeatureReq(t *testing.T) {
+	cases := []struct {
+		name    string
+		req     featureReq
+		wantErr bool
+	}{
+		{"valid point", featureReq{Kind: FeatureKindPoint, Lat: 10, Lng: 106, RadiusM: 50}, false},
+		{"point missing coords", featureReq{Kind: FeatureKindPoint, RadiusM: 50}, true},
+		{"point missing radius", featureReq{Kind: FeatureKindPoint, Lat: 10, Lng: 106}, true},
+		{"valid segment", featureReq{Kind: FeatureKindSegment, Line: [][2]float64{{106, 10}, {106.1, 10}}, RadiusM: 50}, false},
+		{"segment too few points", featureReq{Kind: FeatureKindSegment, Line: [][2]float64{{106, 10}}, RadiusM: 50}, true},
+		{"segment missing radius", featureReq{Kind: FeatureKindSegment, Line: [][2]float64{{106, 10}, {106.1, 10}}}, true},
+		{"valid polygon no radius", featureReq{Kind: FeatureKindPolygon, Line: [][2]float64{{106, 10}, {106.1, 10}, {106.1, 10.1}}}, false},
+		{"polygon too few points", featureReq{Kind: FeatureKindPolygon, Line: [][2]float64{{106, 10}, {106.1, 10}}}, true},
+		{"unknown kind", featureReq{Kind: "circle"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := validateFeatureReq(&c.req)
+			if (got != "") != c.wantErr {
+				t.Errorf("validateFeatureReq(%+v) = %q, wantErr=%v", c.req, got, c.wantErr)
+			}
+		})
+	}
+}
+
 func TestUserCanSeeLayer(t *testing.T) {
 	admin := &auth.User{Role: auth.RoleAdmin}
 	unrestricted := &auth.User{Role: auth.RoleViewer, AllowMapGIS: true}

@@ -69,37 +69,96 @@ func nearestOnPolylineKm(lat, lng float64, line [][2]float64) (float64, bool) {
 	return best, true
 }
 
-// Match is one Feature found within its own RadiusM of a queried point.
+// pointInRing reports whether (lat,lng) is inside ring — ring is [lng,lat]
+// pairs (Feature.Line's own convention), open (first point not repeated).
+// Standard even-odd ray-casting test, mirroring internal/auth's own
+// pointInRing (same algorithm, same coordinate order) so a "vùng" GIS
+// feature and a Region polygon agree on what "inside" means.
+func pointInRing(lat, lng float64, ring [][2]float64) bool {
+	n := len(ring)
+	if n < 3 {
+		return false
+	}
+	inside := false
+	for i, j := 0, n-1; i < n; j, i = i, i+1 {
+		xi, yi := ring[i][0], ring[i][1]
+		xj, yj := ring[j][0], ring[j][1]
+		if (yi > lat) != (yj > lat) {
+			slope := (xj - xi) * (lat - yi) / (yj - yi)
+			if lng < xi+slope {
+				inside = !inside
+			}
+		}
+	}
+	return inside
+}
+
+// polygonAreaKm2 returns ring's approximate area in square kilometers, via
+// the shoelace formula over a local flat projection (toXYkm, same
+// approximation nearestOnPolylineKm already uses — accurate at the
+// city/district scale a GIS "vùng" is drawn at). Used only to rank
+// overlapping polygon features within the same layer by specificity (a
+// smaller vùng should win over a larger one it's nested inside), never
+// compared across kinds.
+func polygonAreaKm2(ring [][2]float64) float64 {
+	n := len(ring)
+	if n < 3 {
+		return 0
+	}
+	refLat := ring[0][1]
+	sum := 0.0
+	for i := 0; i < n; i++ {
+		j := (i + 1) % n
+		xi, yi := toXYkm(ring[i][1], ring[i][0], refLat)
+		xj, yj := toXYkm(ring[j][1], ring[j][0], refLat)
+		sum += xi*yj - xj*yi
+	}
+	return math.Abs(sum) / 2
+}
+
+// Match is one Feature found within its own RadiusM (point/segment) or
+// boundary (polygon) of a queried point.
 type Match struct {
 	Feature   *Feature
 	Layer     *Layer
 	DistanceM float64
 }
 
-// MatchNear returns every feature, across every layer, whose RadiusM
-// contains (lat,lng) — point features via haversineKm, segment features via
-// nearestOnPolylineKm, exactly like the existing camera radius/route tools.
+// MatchNear returns every feature, across every layer, that contains
+// (lat,lng) — point/segment features via their own RadiusM (haversineKm /
+// nearestOnPolylineKm), exactly like the existing camera radius/route
+// tools, and polygon features via point-in-polygon (no radius involved).
 func MatchNear(lat, lng float64) []Match {
 	var out []Match
 	for _, f := range ListFeatures("") {
-		if f.RadiusM <= 0 {
-			continue
-		}
-		var distKm float64
+		var distM float64
 		switch f.Kind {
 		case FeatureKindPoint:
-			distKm = haversineKm(lat, lng, f.Lat, f.Lng)
+			if f.RadiusM <= 0 {
+				continue
+			}
+			distM = haversineKm(lat, lng, f.Lat, f.Lng) * 1000
+			if distM > f.RadiusM {
+				continue
+			}
 		case FeatureKindSegment:
+			if f.RadiusM <= 0 {
+				continue
+			}
 			d, ok := nearestOnPolylineKm(lat, lng, f.Line)
 			if !ok {
 				continue
 			}
-			distKm = d
+			distM = d * 1000
+			if distM > f.RadiusM {
+				continue
+			}
+		case FeatureKindPolygon:
+			if !pointInRing(lat, lng, f.Line) {
+				continue
+			}
+			distM = 0
 		default:
-			continue
-		}
-		distM := distKm * 1000
-		if distM > f.RadiusM {
 			continue
 		}
 		l, ok := GetLayer(f.LayerID)
@@ -138,42 +197,58 @@ func MatchesCongestionRisk(lat, lng float64) bool {
 	return ok
 }
 
-// MatchFeatureInLayer returns the SINGLE feature within layerID whose own
-// RadiusM contains (lat,lng) — for internal/traffic's "Thống kê" page
+// MatchFeatureInLayer returns the SINGLE feature within layerID that
+// contains (lat,lng) — for internal/traffic's "Thống kê" page
 // (gis_stats.go), which groups flow-capture readings by a FIXED set of
 // admin-defined zones instead of auto-discovering clusters. Unlike
 // MatchNear (every matching feature, across every layer), a reading needs
 // exactly one zone to count toward, so when two features in the SAME layer
-// have overlapping radii, this picks whichever the point is proportionally
-// closest to the CENTER of (distance as a fraction of that feature's own
-// RadiusM) — a reading just inside a small zone's edge counts toward that
-// small zone, not a much larger one it also happens to overlap.
+// overlap, this picks whichever the point is proportionally closest to the
+// CENTER of (distance as a fraction of that feature's own RadiusM, for a
+// point/segment) — a reading just inside a small zone's edge counts toward
+// that small zone, not a much larger one it also happens to overlap. A
+// polygon feature has no RadiusM to take a fraction of, so its own area
+// (km²) stands in for that fraction instead — the same "more specific zone
+// wins" idea, generalized from radius to area.
 func MatchFeatureInLayer(layerID string, lat, lng float64) (feature *Feature, distanceM float64, ok bool) {
 	var best *Feature
 	bestFrac := math.Inf(1)
 	var bestDist float64
 	for _, f := range ListFeatures(layerID) {
-		if f.RadiusM <= 0 {
-			continue
-		}
-		var distKm float64
+		var distM, frac float64
 		switch f.Kind {
 		case FeatureKindPoint:
-			distKm = haversineKm(lat, lng, f.Lat, f.Lng)
+			if f.RadiusM <= 0 {
+				continue
+			}
+			distM = haversineKm(lat, lng, f.Lat, f.Lng) * 1000
+			if distM > f.RadiusM {
+				continue
+			}
+			frac = distM / f.RadiusM
 		case FeatureKindSegment:
+			if f.RadiusM <= 0 {
+				continue
+			}
 			d, ok := nearestOnPolylineKm(lat, lng, f.Line)
 			if !ok {
 				continue
 			}
-			distKm = d
+			distM = d * 1000
+			if distM > f.RadiusM {
+				continue
+			}
+			frac = distM / f.RadiusM
+		case FeatureKindPolygon:
+			if !pointInRing(lat, lng, f.Line) {
+				continue
+			}
+			distM = 0
+			frac = polygonAreaKm2(f.Line)
 		default:
 			continue
 		}
-		distM := distKm * 1000
-		if distM > f.RadiusM {
-			continue
-		}
-		if frac := distM / f.RadiusM; frac < bestFrac {
+		if frac < bestFrac {
 			bestFrac = frac
 			bestDist = distM
 			best = f

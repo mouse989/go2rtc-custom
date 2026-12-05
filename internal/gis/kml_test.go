@@ -168,6 +168,73 @@ func TestImportKMLZeroRadiusSkipsThatKind(t *testing.T) {
 	}
 }
 
+const testKMLWithPolygon = `<?xml version="1.0" encoding="UTF-8"?>
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <Placemark>
+      <name>Vùng cấm A</name>
+      <Polygon>
+        <outerBoundaryIs>
+          <LinearRing>
+            <coordinates>106.70,10.80,0 106.71,10.80,0 106.71,10.81,0 106.70,10.81,0 106.70,10.80,0</coordinates>
+          </LinearRing>
+        </outerBoundaryIs>
+      </Polygon>
+    </Placemark>
+    <Placemark>
+      <name>Vùng thiếu điểm</name>
+      <Polygon>
+        <outerBoundaryIs>
+          <LinearRing><coordinates>106.70,10.80,0 106.71,10.80,0</coordinates></LinearRing>
+        </outerBoundaryIs>
+      </Polygon>
+    </Placemark>
+  </Document>
+</kml>`
+
+func TestImportKMLPolygon(t *testing.T) {
+	setupTestStore(t)
+	l := newTestLayer(t)
+
+	// Both radii left at 0 — a polygon-only file must still import fully,
+	// since "vùng" has no radius concept.
+	result, err := ImportKML(l.ID, []byte(testKMLWithPolygon), 0, 0)
+	if err != nil {
+		t.Fatalf("ImportKML: %v", err)
+	}
+	if result.PolygonsCreated != 1 {
+		t.Errorf("expected 1 polygon created, got %d (result=%+v)", result.PolygonsCreated, result)
+	}
+	if result.Failed != 1 {
+		t.Errorf("expected the <3-point ring to fail, got Failed=%d", result.Failed)
+	}
+
+	feats := ListFeatures(l.ID)
+	if len(feats) != 1 {
+		t.Fatalf("expected exactly 1 feature stored, got %d", len(feats))
+	}
+	f := feats[0]
+	if f.Kind != FeatureKindPolygon {
+		t.Errorf("expected FeatureKindPolygon, got %s", f.Kind)
+	}
+	if f.Label != "Vùng cấm A" {
+		t.Errorf("unexpected label %q", f.Label)
+	}
+	// The trailing point repeating the first must be dropped, same
+	// open-ring convention as every other imported/drawn ring.
+	if len(f.Line) != 4 {
+		t.Errorf("expected a 4-point open ring (closing point dropped), got %d points: %v", len(f.Line), f.Line)
+	}
+	if f.RadiusM != 0 {
+		t.Errorf("expected RadiusM=0 for a polygon feature, got %v", f.RadiusM)
+	}
+
+	// The imported ring must actually match via point-in-polygon.
+	if !pointInRing(10.805, 106.705, f.Line) {
+		t.Error("expected the polygon's own interior point to match pointInRing")
+	}
+}
+
 func TestImportKMLUnknownLayerErrors(t *testing.T) {
 	setupTestStore(t)
 	_, err := ImportKML("no-such-layer", []byte(testKML), 100, 50)

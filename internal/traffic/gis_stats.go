@@ -12,9 +12,10 @@ package traffic
 // reports on a complete, fixed set of already-known risk zones ("thống
 // kê"), not candidate discovery (unlike computeHotspots, which only ever
 // surfaces a group once it clears minScans/minCongestedCount). A reading
-// whose own [lat,lng] falls outside every feature's own radius in the
-// chosen layer simply isn't counted toward any row — it's not part of
-// this layer's zones at all.
+// whose own [lat,lng] falls outside every feature's own radius (or,
+// for a polygon feature, outside its own ring boundary) in the chosen
+// layer simply isn't counted toward any row — it's not part of this
+// layer's zones at all.
 
 import (
 	"fmt"
@@ -29,11 +30,12 @@ import (
 type GisAreaStat struct {
 	FeatureID string  `json:"featureId"`
 	Label     string  `json:"label"`
-	Kind      string  `json:"kind"` // "point" | "segment" — see gis.FeatureKind
+	Kind      string  `json:"kind"` // "point" | "segment" | "polygon" — see gis.FeatureKind
 	RadiusM   float64 `json:"radiusM"`
-	// Lat/Lng (point) or Line (segment) — the feature's own geometry,
-	// passed through so the page can draw it without a second /api/gis/data
-	// round-trip just to recover each zone's own shape.
+	// Lat/Lng (point) or Line (segment/polygon — polygon's RadiusM is
+	// always 0, its own ring already defines the area) — the feature's own
+	// geometry, passed through so the page can draw it without a second
+	// /api/gis/data round-trip just to recover each zone's own shape.
 	Lat  float64      `json:"lat,omitempty"`
 	Lng  float64      `json:"lng,omitempty"`
 	Line [][2]float64 `json:"line,omitempty"`

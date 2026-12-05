@@ -331,10 +331,10 @@ func handleLayerImport(w http.ResponseWriter, r *http.Request, layerID string) {
 
 	pointRadius, _ := strconv.ParseFloat(r.FormValue("point_radius_m"), 64)
 	segmentRadius, _ := strconv.ParseFloat(r.FormValue("segment_radius_m"), 64)
-	if pointRadius <= 0 && segmentRadius <= 0 {
-		http.Error(w, "at least one of point_radius_m/segment_radius_m must be > 0", http.StatusBadRequest)
-		return
-	}
+	// No upfront "at least one radius" requirement — a file made entirely
+	// of Polygon placemarks is a perfectly valid import with both radii
+	// left at 0 (polygons need none); ImportKML itself already reports 0
+	// points_created/segments_created if the file truly has none of those.
 
 	result, err := ImportKML(layerID, raw, pointRadius, segmentRadius)
 	if err != nil {
@@ -411,15 +411,23 @@ func validateFeatureReq(req *featureReq) string {
 		if req.Lat == 0 && req.Lng == 0 {
 			return "lat/lng required for a point feature"
 		}
+		if req.RadiusM <= 0 {
+			return "radius_m must be > 0"
+		}
 	case FeatureKindSegment:
 		if len(req.Line) < 2 {
 			return "line needs at least 2 points for a segment feature"
 		}
+		if req.RadiusM <= 0 {
+			return "radius_m must be > 0"
+		}
+	case FeatureKindPolygon:
+		// No radius requirement — the ring itself defines the area.
+		if len(req.Line) < 3 {
+			return "line needs at least 3 points for a polygon feature"
+		}
 	default:
-		return `kind must be "point" or "segment"`
-	}
-	if req.RadiusM <= 0 {
-		return "radius_m must be > 0"
+		return `kind must be "point", "segment", or "polygon"`
 	}
 	return ""
 }

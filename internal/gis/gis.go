@@ -14,11 +14,13 @@
 // presents both under one "Dữ liệu GIS" menu group — see map.html — but
 // the two keep independent backends.
 //
-// A Layer's features can be either a POINT (a lat/lng + a circular radius)
-// or a SEGMENT (a polyline + a corridor half-width) — same two shapes used
+// A Layer's features can be a POINT (a lat/lng + a circular radius), a
+// SEGMENT (a polyline + a corridor half-width) — same two shapes used
 // elsewhere on the map (Search area / Theo tuyến), reusing their exact
 // proximity math (see proximity.go) so "is this incident near a congestion
-// point or segment" behaves identically to the existing camera searches.
+// point or segment" behaves identically to the existing camera searches —
+// or a POLYGON (a closed area/"vùng" boundary, matched by point-in-polygon
+// instead of a radius).
 package gis
 
 import (
@@ -41,6 +43,12 @@ type FeatureKind string
 const (
 	FeatureKindPoint   FeatureKind = "point"
 	FeatureKindSegment FeatureKind = "segment"
+	// FeatureKindPolygon is a closed area ("vùng") — its own Line is the
+	// ring boundary (open, first point not repeated, same convention as
+	// Region.Polygons and KML import below), matched by point-in-polygon
+	// rather than a distance-to-RadiusM test, so RadiusM is unused/0 for
+	// this kind — the area itself defines the zone, no buffer needed.
+	FeatureKindPolygon FeatureKind = "polygon"
 )
 
 // Layer is one named GIS data layer (e.g. "28 điểm nguy cơ ùn tắc").
@@ -71,9 +79,9 @@ type Layer struct {
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
-// Feature is one geometry entry within a Layer — either a point (Lat/Lng +
-// RadiusM circle) or a segment (Line polyline + RadiusM corridor half-
-// width), per Kind.
+// Feature is one geometry entry within a Layer — a point (Lat/Lng +
+// RadiusM circle), a segment (Line polyline + RadiusM corridor half-width),
+// or a polygon (Line is a closed ring boundary, no RadiusM), per Kind.
 type Feature struct {
 	ID      string      `json:"id"`
 	LayerID string      `json:"layer_id"`
@@ -84,13 +92,16 @@ type Feature struct {
 	Lat float64 `json:"lat,omitempty"`
 	Lng float64 `json:"lng,omitempty"`
 
-	// Line fields (Kind == FeatureKindSegment) — [lng,lat] pairs, GeoJSON
-	// coordinate order, matching Region.Ring's convention.
+	// Line fields — [lng,lat] pairs, GeoJSON coordinate order, matching
+	// Region.Ring's convention. A polyline corridor (Kind ==
+	// FeatureKindSegment) or a closed area boundary (Kind ==
+	// FeatureKindPolygon, ring open — first point not repeated).
 	Line [][2]float64 `json:"line,omitempty"`
 
 	// RadiusM is the circle radius (point) or corridor half-width
 	// (segment), in meters — "lấy theo bán kính: hiện nay từ điểm, hoặc
-	// đoạn đường" per the admin's own spec.
+	// đoạn đường" per the admin's own spec. Unused (0) for
+	// FeatureKindPolygon — its own Line ring already defines the area.
 	RadiusM float64 `json:"radius_m"`
 
 	CreatedAt time.Time `json:"created_at"`

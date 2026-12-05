@@ -485,15 +485,22 @@ function tkToggleZonesLayer() {
   }
 }
 
-// tkAreaPolygon computes the circle (point) or corridor-buffer (segment)
-// polygon for one area — same turf.circle/turf.buffer math map.html's own
-// gisFeatureAreaPolygon uses for internal/gis Features, so a zone's shape
-// here always matches what it looks like on the Map page itself.
+// tkAreaPolygon computes the circle (point), corridor-buffer (segment), or
+// boundary (polygon — the ring IS the area, no buffer) for one area — same
+// geometry math map.html's own gisFeatureAreaPolygon uses for internal/gis
+// Features, so a zone's shape here always matches what it looks like on
+// the Map page itself.
 function tkAreaPolygon(a) {
   try {
+    const color = tkLosColor(a.losLabel);
+    if (a.kind === 'polygon' && a.line && a.line.length >= 3) {
+      const ring = a.line.concat([a.line[0]]);
+      const poly = turf.polygon([ring]);
+      poly.properties = { id: a.featureId, color };
+      return poly;
+    }
     const km = (a.radiusM || 0) / 1000;
     if (km <= 0) return null;
-    const color = tkLosColor(a.losLabel);
     if (a.kind === 'point' && (a.lat || a.lng)) {
       const poly = turf.circle([a.lng, a.lat], km, { units: 'kilometers', steps: 48 });
       poly.properties = { id: a.featureId, color };
@@ -531,7 +538,7 @@ function tkShowAreaOnMap(featureId, lngLat) {
   }
   document.getElementById('tkMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
 
-  const anchor = lngLat || (a.kind === 'point' ? [a.lng, a.lat] : (a.line && a.line[Math.floor(a.line.length / 2)]));
+  const anchor = lngLat || (a.kind === 'point' ? [a.lng, a.lat] : (a.line && a.line[a.kind === 'polygon' ? 0 : Math.floor(a.line.length / 2)]));
   if (!anchor) return;
   if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
   const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';

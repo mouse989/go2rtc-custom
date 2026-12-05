@@ -123,6 +123,51 @@ func TestComputeGisStatsIncludesZeroDataFeaturesAndAggregatesMatched(t *testing.
 	}
 }
 
+// TestComputeGisStatsMatchesPolygonFeature covers a "vùng" (polygon)
+// feature in the chosen layer — RadiusM is 0 for this kind, so a scan must
+// still match it via gis.MatchFeatureInLayer's point-in-polygon branch,
+// not get silently skipped the way the old "RadiusM <= 0 → continue" gate
+// would have skipped it before polygon support existed.
+func TestComputeGisStatsMatchesPolygonFeature(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "Vùng cấm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	ring := [][2]float64{{106.70, 10.80}, {106.71, 10.80}, {106.71, 10.81}, {106.70, 10.81}}
+	poly := &gis.Feature{LayerID: layer.ID, Label: "Khu vực A", Kind: gis.FeatureKindPolygon, Line: ring}
+	if err := gis.CreateFeature(poly); err != nil {
+		t.Fatalf("CreateFeature(poly): %v", err)
+	}
+
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	seedFlowScan(t, "Quận X", "", base,
+		7.5, 8.0, 2.0, 10.805, 106.705, 10.806, 106.706)
+
+	report, err := computeGisStats(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatalf("computeGisStats: %v", err)
+	}
+	if len(report.Areas) != 1 {
+		t.Fatalf("expected 1 area, got %d: %+v", len(report.Areas), report.Areas)
+	}
+	area := report.Areas[0]
+	if area.Kind != "polygon" {
+		t.Errorf("Kind = %q, want %q", area.Kind, "polygon")
+	}
+	if area.RadiusM != 0 {
+		t.Errorf("RadiusM = %v, want 0 for a polygon feature", area.RadiusM)
+	}
+	if area.ScanCount != 1 {
+		t.Errorf("ScanCount = %d, want 1 — the scan inside the polygon must be matched", area.ScanCount)
+	}
+	if len(area.Line) != len(ring) {
+		t.Errorf("Line length = %d, want %d (passed through unchanged)", len(area.Line), len(ring))
+	}
+}
+
 func TestComputeGisStatsRejectsUnknownLayer(t *testing.T) {
 	resetFlowCaptureDB(t)
 	ensureGisInit(t)
