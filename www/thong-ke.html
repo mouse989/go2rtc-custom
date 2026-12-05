@@ -695,6 +695,25 @@ function tkShowTimelineSlotDetail(slot) {
     <div style="margin-top:.4rem;max-height:220px;overflow-y:auto">${rows}</div>`;
 }
 
+// tkShortWeekday abbreviates server's full Vietnamese weekday name
+// ("Thứ Bảy") down to a compact axis-label form ("T7") — "chi tiết theo
+// ngày nên kèm thứ": the full name stays in the tooltip (tkDayLabel
+// below), this short form is only so up to 62 daily bars' own x-axis
+// ticks ("05/12 - T7") don't overlap into illegibility.
+function tkShortWeekday(weekday) {
+  return { 'Chủ Nhật': 'CN', 'Thứ Hai': 'T2', 'Thứ Ba': 'T3', 'Thứ Tư': 'T4',
+    'Thứ Năm': 'T5', 'Thứ Sáu': 'T6', 'Thứ Bảy': 'T7' }[weekday] || '';
+}
+
+// tkDayLabel formats one GisAreaTimelineDay as "dd/mm - Thứ ..." (or the
+// short "dd/mm - T7" form for axis ticks via short=true) — "ngày ... -
+// thứ ...", same pairing tkShowTimelineSlotDetail's own per-day rows use.
+function tkDayLabel(d, short) {
+  const [, m, dd] = d.date.split('-');
+  const weekday = short ? tkShortWeekday(d.weekday) : d.weekday;
+  return weekday ? `${dd}/${m} - ${weekday}` : `${dd}/${m}`;
+}
+
 // renderTkDayChart — the NEW chart this request adds beyond tti-suggest's
 // own timeline: one bar per CALENDAR day across the whole chosen range
 // (tl.days, already zero-filled server-side for days with no matching
@@ -707,7 +726,7 @@ function renderTkDayChart(tl) {
     ? 'TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI lượt quét trong ngày đó.'
     : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn.';
 
-  const labels = tl.days.map(d => { const [, m, dd] = d.date.split('-'); return `${dd}/${m}`; });
+  const labels = tl.days.map(d => tkDayLabel(d, true));
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
   const values = tl.days.map(d => isAvg ? d.avgTti : d.count);
@@ -720,7 +739,7 @@ function renderTkDayChart(tl) {
         legend: { display: false },
         tooltip: {
           callbacks: {
-            title: items => { const d = tl.days[items[0].dataIndex]; return `${d.date} - ${d.weekday}`; },
+            title: items => tkDayLabel(tl.days[items[0].dataIndex], false),
             label: c => isAvg
               ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
               : `${c.parsed.y} lần`,
