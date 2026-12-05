@@ -194,6 +194,10 @@ tr:hover td { background:var(--surface2); }
       <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.69 18.933l.003.001c.106.059.212.085.312.085a.743.743 0 00.312-.085l.003-.001.006-.003.018-.01a6.788 6.788 0 00.397-.248c.24-.157.579-.396.975-.726.792-.66 1.819-1.636 2.845-2.853C16.447 12.6 18 9.95 18 7A6 6 0 006 7c0 2.95 1.553 5.6 3.44 7.993a19.646 19.646 0 002.846 2.853 11.65 11.65 0 00.976.726 6.967 6.967 0 00.407.258zM10 9a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
       Gợi ý tuyến TTI
     </a>
+    <a href="/thong-ke.html" class="nav-item" data-tab-require="thong_ke" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z"/><path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z"/></svg>
+      Thống kê
+    </a>
     <a href="/subadmin.html" class="nav-item" data-tab-require="subadmin" style="display:none">
       <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.661 2.237a2 2 0 01.678 0 11.947 11.947 0 007.078 2.749.5.5 0 01.479.425c.069.52.104 1.05.104 1.59 0 5.162-3.26 9.563-7.834 11.256a.48.48 0 01-.332 0C5.26 16.564 2 12.163 2 7c0-.538.035-1.069.104-1.589a.5.5 0 01.48-.425 11.947 11.947 0 007.077-2.75z" clip-rule="evenodd"/></svg>
       Sub Admin
@@ -2359,6 +2363,7 @@ Camera-P1-01,192.168.3.10,Camera IP</pre>
           <label class="tab-perm-chip"><input type="checkbox" name="userTab" value="flowcapture"> 🗺 Flow Capture</label>
           <label class="tab-perm-chip"><input type="checkbox" name="userTab" value="heatmap_replay"> 📼 Xem lại Heatmap</label>
           <label class="tab-perm-chip"><input type="checkbox" name="userTab" value="tti_suggest"> 🧭 Gợi ý tuyến TTI</label>
+          <label class="tab-perm-chip"><input type="checkbox" name="userTab" value="thong_ke"> 📊 Thống kê</label>
           <label class="tab-perm-chip"><input type="checkbox" name="userTab" value="subadmin" onchange="onSubAdminTabChange()"> 🛡 Sub Admin (trang quản lý nhóm user riêng)</label>
         </div>
         <label style="font-size:.8rem;font-weight:600;display:block;margin-top:.75rem;margin-bottom:.45rem">Map Permissions</label>
@@ -3472,7 +3477,7 @@ function renderTable(users) {
   }
   users.forEach(u => {
     const streams = (u.streams || []).join(', ') || (u.role === 'admin' ? 'All cameras' : '—');
-    const tabLabels = { monitor:'Monitor', dashboard:'Dashboard', log:'Logs', config:'Config', api_docs:'API Docs', trafficinsight:'📈 Tổng quan giao thông', flowcapture:'🗺 Flow Capture', heatmap_replay:'📼 Xem lại Heatmap', tti_suggest:'🧭 Gợi ý tuyến TTI', subadmin:'🛡 Sub Admin' };
+    const tabLabels = { monitor:'Monitor', dashboard:'Dashboard', log:'Logs', config:'Config', api_docs:'API Docs', trafficinsight:'📈 Tổng quan giao thông', flowcapture:'🗺 Flow Capture', heatmap_replay:'📼 Xem lại Heatmap', tti_suggest:'🧭 Gợi ý tuyến TTI', thong_ke:'📊 Thống kê', subadmin:'🛡 Sub Admin' };
     const tabBadges = u.role === 'admin'
       ? '<span style="font-size:.7rem;color:var(--text-muted)">All</span>'
       : (u.tabs || []).length

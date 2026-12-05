@@ -468,6 +468,7 @@ function firstPermittedPage(u) {
     { tab: 'api_docs',  page: '/api-docs.html' },
     { tab: 'counting',  page: '/counting.html' },
     { tab: 'incidents', page: '/incidents.html' },
+    { tab: 'thong_ke',  page: '/thong-ke.html' },
   ];
   for (const { tab, page } of order) {
     if ((u.tabs || []).includes(tab)) return page;

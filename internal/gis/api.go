@@ -42,13 +42,19 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// requireGISViewer allows an admin, a map.html "Dữ liệu GIS" viewer
+// (AllowMapGIS), OR a www/thong-ke.html holder (TabThongKe) — that page
+// needs read-only access to the layer/feature list (its own "Lọc theo
+// layer GIS" dropdown + map) without also granting map.html's own GIS
+// menu permission, and vice versa; see TabThongKe's own doc comment
+// (internal/auth/models.go) for why the two stay independent grants.
 func requireGISViewer(w http.ResponseWriter, r *http.Request) bool {
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return false
 	}
-	if user.Role != auth.RoleAdmin && !user.AllowMapGIS {
+	if user.Role != auth.RoleAdmin && !user.AllowMapGIS && !auth.HasTab(r.Context(), auth.TabThongKe) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return false
 	}

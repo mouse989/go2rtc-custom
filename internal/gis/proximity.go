@@ -137,3 +137,50 @@ func MatchesCongestionRisk(lat, lng float64) bool {
 	_, ok := CongestionRiskMatch(lat, lng)
 	return ok
 }
+
+// MatchFeatureInLayer returns the SINGLE feature within layerID whose own
+// RadiusM contains (lat,lng) — for internal/traffic's "Thống kê" page
+// (gis_stats.go), which groups flow-capture readings by a FIXED set of
+// admin-defined zones instead of auto-discovering clusters. Unlike
+// MatchNear (every matching feature, across every layer), a reading needs
+// exactly one zone to count toward, so when two features in the SAME layer
+// have overlapping radii, this picks whichever the point is proportionally
+// closest to the CENTER of (distance as a fraction of that feature's own
+// RadiusM) — a reading just inside a small zone's edge counts toward that
+// small zone, not a much larger one it also happens to overlap.
+func MatchFeatureInLayer(layerID string, lat, lng float64) (feature *Feature, distanceM float64, ok bool) {
+	var best *Feature
+	bestFrac := math.Inf(1)
+	var bestDist float64
+	for _, f := range ListFeatures(layerID) {
+		if f.RadiusM <= 0 {
+			continue
+		}
+		var distKm float64
+		switch f.Kind {
+		case FeatureKindPoint:
+			distKm = haversineKm(lat, lng, f.Lat, f.Lng)
+		case FeatureKindSegment:
+			d, ok := nearestOnPolylineKm(lat, lng, f.Line)
+			if !ok {
+				continue
+			}
+			distKm = d
+		default:
+			continue
+		}
+		distM := distKm * 1000
+		if distM > f.RadiusM {
+			continue
+		}
+		if frac := distM / f.RadiusM; frac < bestFrac {
+			bestFrac = frac
+			bestDist = distM
+			best = f
+		}
+	}
+	if best == nil {
+		return nil, 0, false
+	}
+	return best, bestDist, true
+}

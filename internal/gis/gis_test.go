@@ -183,3 +183,57 @@ func TestCongestionRiskMatchReturnsFeatureDetails(t *testing.T) {
 		t.Fatal("expected no match far from the feature")
 	}
 }
+
+// TestMatchFeatureInLayerPicksProportionallyClosestOnOverlap covers the
+// "Thống kê" page's own need (internal/traffic's gis_stats.go): a reading
+// must land in exactly ONE feature even when two features in the SAME
+// layer have overlapping radii — the smaller zone wins when the point
+// sits proportionally closer to ITS OWN center, not just whichever
+// feature's raw (unscaled) distance happens to be smaller.
+func TestMatchFeatureInLayerPicksProportionallyClosestOnOverlap(t *testing.T) {
+	setupTestStore(t)
+
+	l := &Layer{Name: "28 điểm nguy cơ ùn tắc"}
+	if err := CreateLayer(l); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	// Small zone (radius 100m) and a much bigger, overlapping zone (radius
+	// 1000m) centered 300m away — a point 60m from the small zone's own
+	// center (60% of its radius) is actually CLOSER in raw meters to the
+	// small zone, but let's also confirm the proportional math: 60m is
+	// 60% of 100m (small) vs. (300-60)=240m is 24% of 1000m (big) — so the
+	// big zone should actually win here, proving this isn't just "nearest
+	// raw distance".
+	small := &Feature{LayerID: l.ID, Label: "Nhỏ", Kind: FeatureKindPoint, Lat: 10.800, Lng: 106.700, RadiusM: 100}
+	if err := CreateFeature(small); err != nil {
+		t.Fatalf("CreateFeature(small): %v", err)
+	}
+	bigLat := 10.800 + 300.0/111320.0 // ~300m north of "small"
+	big := &Feature{LayerID: l.ID, Label: "Lớn", Kind: FeatureKindPoint, Lat: bigLat, Lng: 106.700, RadiusM: 1000}
+	if err := CreateFeature(big); err != nil {
+		t.Fatalf("CreateFeature(big): %v", err)
+	}
+
+	queryLat := 10.800 + 60.0/111320.0 // 60m north of "small" — inside both circles
+	f, dist, ok := MatchFeatureInLayer(l.ID, queryLat, 106.700)
+	if !ok {
+		t.Fatal("expected a match")
+	}
+	if f.Label != "Lớn" {
+		t.Errorf("expected the proportionally-closer big zone to win, got %q (dist=%v)", f.Label, dist)
+	}
+
+	// Far outside both radii entirely.
+	if _, _, ok := MatchFeatureInLayer(l.ID, 10.900, 106.900); ok {
+		t.Error("expected no match far from either feature")
+	}
+
+	// A different layer never matches, even at the exact same point.
+	other := &Layer{Name: "Lớp khác"}
+	if err := CreateLayer(other); err != nil {
+		t.Fatalf("CreateLayer(other): %v", err)
+	}
+	if _, _, ok := MatchFeatureInLayer(other.ID, 10.800, 106.700); ok {
+		t.Error("expected no match in an unrelated layer with no features")
+	}
+}
