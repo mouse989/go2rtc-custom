@@ -19,6 +19,7 @@ package traffic
 
 import (
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/AlexxIT/go2rtc/internal/gis"
@@ -167,4 +168,217 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 	}
 
 	return report, nil
+}
+
+// ── Chi tiết theo khung giờ + theo ngày, cho 1 khu vực đã chọn ──────────
+// "Khi click vào khu vực (trong bảng hoặc trong map) thì sẽ thể hiện chi
+// tiết theo khung giờ (biểu đồ) giống như trang gợi ý theo dõi tti. Và bổ
+// sung 1 biểu đồ thêm chi tiết theo ngày." — GisAreaTimelineSlot/ByDay below
+// mirror tti_suggest.go's HotspotTimeline/HotspotTimelineSlot/ByDay exactly
+// (same 48 Vietnam-local 30-minute buckets, same click-a-slot-to-see-days
+// drill-down), just matched against ONE FIXED gis.Feature via
+// gis.MatchFeatureInLayer instead of tti_suggest's own auto-clustering —
+// so a reading counts toward this timeline under the exact same rule
+// computeGisStats above already used to build that feature's own row.
+// Days is the new, separate top-level chart: one entry per CALENDAR day in
+// [from, to] (zero-filled — this is the page's own fixed date range, not
+// candidate discovery, same reasoning as computeGisStats always emitting
+// every feature), summarizing that whole day instead of one slot's own
+// per-day drill-down.
+
+// GisAreaTimelineDayCount is one calendar day's own count within a single
+// 30-minute slot, for that slot's own drill-down once clicked — see
+// tti_suggest.go's HotspotTimelineDayCount (identical shape).
+type GisAreaTimelineDayCount struct {
+	Date    string `json:"date"`
+	Weekday string `json:"weekday"`
+	Count   int    `json:"count"`
+}
+
+// GisAreaTimelineSlot is one 30-minute time-of-day bucket (0-47, Vietnam
+// local time), summed across every day in [from, to] — see
+// tti_suggest.go's HotspotTimelineSlot (identical shape/semantics).
+type GisAreaTimelineSlot struct {
+	Slot  int                       `json:"slot"`
+	Label string                    `json:"label"`
+	Count int                       `json:"count"`
+	ByDay []GisAreaTimelineDayCount `json:"byDay,omitempty"`
+
+	AvgTTI       float64 `json:"avgTti"`
+	ReadingCount int     `json:"readingCount"`
+
+	avgTTISum float64 // scratch accumulator while building AvgTTI; never serialized
+}
+
+// GisAreaTimelineDay is one calendar day's own totals across the WHOLE
+// [from, to] range — the page's separate "chi tiết theo ngày" chart, one
+// bar per day (every day in range, even with zero readings), unlike
+// GisAreaTimelineSlot.ByDay above which only ever lists days that had data
+// within one already-selected 30-minute slot.
+type GisAreaTimelineDay struct {
+	Date    string `json:"date"`
+	Weekday string `json:"weekday"`
+	Count   int    `json:"count"` // số lần đạt mức ùn (TTI >= minTTI) trong ngày
+
+	AvgTTI       float64 `json:"avgTti"` // TB trên MỌI lượt quét khớp trong ngày, không chỉ các lượt đạt mức ùn
+	ReadingCount int     `json:"readingCount"`
+
+	avgTTISum float64 // scratch accumulator; never serialized
+}
+
+// GisAreaTimeline is computeGisAreaTimeline's full result.
+type GisAreaTimeline struct {
+	FeatureID string  `json:"featureId"`
+	Label     string  `json:"label"`
+	From      string  `json:"from"`
+	To        string  `json:"to"`
+	MinTTI    float64 `json:"minTti"`
+
+	Slots []GisAreaTimelineSlot `json:"slots"` // always 48, index == slot
+	Days  []GisAreaTimelineDay  `json:"days"`  // one per calendar day in [from,to], ascending
+}
+
+// gisAreaTimelineEmptyDays returns one zero-filled GisAreaTimelineDay per
+// Vietnam-local calendar day the [from,to] window covers, ascending —
+// the fixed x-axis for the "chi tiết theo ngày" chart, filled in later by
+// computeGisAreaTimeline as matching rows are found.
+func gisAreaTimelineEmptyDays(from, to time.Time) []GisAreaTimelineDay {
+	startLocal, endLocal := from.In(vnLocation), to.In(vnLocation)
+	start := time.Date(startLocal.Year(), startLocal.Month(), startLocal.Day(), 0, 0, 0, 0, vnLocation)
+	end := time.Date(endLocal.Year(), endLocal.Month(), endLocal.Day(), 0, 0, 0, 0, vnLocation)
+	var days []GisAreaTimelineDay
+	for d := start; !d.After(end); d = d.AddDate(0, 0, 1) {
+		days = append(days, GisAreaTimelineDay{Date: d.Format("2006-01-02"), Weekday: weekdayNamesVI[d.Weekday()]})
+	}
+	return days
+}
+
+// computeGisAreaTimeline answers "với MỘT khu vực GIS cụ thể (click từ
+// bảng hoặc bản đồ ở trang Thống kê), nó hay ùn vào khung giờ nào trong
+// ngày, và ngày nào trong khoảng đã chọn?" — same from/to window and
+// minTTI threshold as the page's own filter/computeGisStats call, bucketed
+// both by 30-minute time-of-day slot (Slots, summed across every day) and
+// by calendar day (Days, summed across every slot of that day).
+// featureID must belong to layerID — matching a row to featureID reuses
+// gis.MatchFeatureInLayer exactly like computeGisStats, so this timeline's
+// own totals always agree with that feature's row in the main table.
+func computeGisAreaTimeline(layerID, featureID string, from, to time.Time, minTTI float64) (*GisAreaTimeline, error) {
+	if err := validateHistoryRange(from, to); err != nil {
+		return nil, err
+	}
+	if _, ok := gis.GetLayer(layerID); !ok {
+		return nil, fmt.Errorf("gis layer not found: %s", layerID)
+	}
+	feature, ok := gis.GetFeature(featureID)
+	if !ok || feature.LayerID != layerID {
+		return nil, fmt.Errorf("gis feature not found in layer: %s", featureID)
+	}
+	if minTTI <= 0 {
+		minTTI = defaultHotspotMinTTI
+	}
+
+	tl := &GisAreaTimeline{
+		FeatureID: featureID, Label: feature.Label,
+		From: from.UTC().Format(time.RFC3339), To: to.UTC().Format(time.RFC3339),
+		MinTTI: minTTI, Slots: make([]GisAreaTimelineSlot, 48),
+	}
+	for i := range tl.Slots {
+		tl.Slots[i] = GisAreaTimelineSlot{Slot: i, Label: hotspotTimelineSlotLabel(i)}
+	}
+	tl.Days = gisAreaTimelineEmptyDays(from, to)
+	if flowCaptureDB == nil {
+		return tl, nil
+	}
+
+	fromStr, toStr := from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
+	rows, err := flowCaptureDB.Query(`
+		SELECT fsc.scanned_at, fs.tti_fused, fs.first_lat, fs.first_lng
+		FROM flow_segments fs
+		JOIN flow_scans fsc ON fsc.id = fs.scan_id
+		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
+		  AND fs.first_lat IS NOT NULL AND fs.first_lng IS NOT NULL
+	`, fromStr, toStr)
+	if err != nil {
+		return nil, fmt.Errorf("query flow_segments: %w", err)
+	}
+	defer rows.Close()
+
+	dayIndex := make(map[string]int, len(tl.Days))
+	for i, d := range tl.Days {
+		dayIndex[d.Date] = i
+	}
+	dayCounts := make([]map[string]int, 48) // slot -> date -> count, for Slots[*].ByDay
+
+	for rows.Next() {
+		var scannedAtStr string
+		var ttiFused, firstLat, firstLng float64
+		if err := rows.Scan(&scannedAtStr, &ttiFused, &firstLat, &firstLng); err != nil {
+			return nil, fmt.Errorf("scan timeline row: %w", err)
+		}
+		feat, _, matched := gis.MatchFeatureInLayer(layerID, firstLat, firstLng)
+		if !matched || feat.ID != featureID {
+			continue
+		}
+		scannedAt, err := time.Parse(time.RFC3339, scannedAtStr)
+		if err != nil {
+			continue // malformed row — skip rather than fail the whole report
+		}
+		local := scannedAt.In(vnLocation)
+		slot := local.Hour()*2 + local.Minute()/30
+		dateStr := local.Format("2006-01-02")
+
+		tl.Slots[slot].avgTTISum += ttiFused
+		tl.Slots[slot].ReadingCount++
+		if di, ok := dayIndex[dateStr]; ok {
+			tl.Days[di].avgTTISum += ttiFused
+			tl.Days[di].ReadingCount++
+		}
+
+		if ttiFused < minTTI {
+			continue
+		}
+		tl.Slots[slot].Count++
+		if dayCounts[slot] == nil {
+			dayCounts[slot] = map[string]int{}
+		}
+		dayCounts[slot][dateStr]++
+		if di, ok := dayIndex[dateStr]; ok {
+			tl.Days[di].Count++
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate timeline rows: %w", err)
+	}
+
+	for i := range tl.Slots {
+		if tl.Slots[i].ReadingCount > 0 {
+			tl.Slots[i].AvgTTI = round2(tl.Slots[i].avgTTISum / float64(tl.Slots[i].ReadingCount))
+		}
+	}
+	for slot, counts := range dayCounts {
+		if len(counts) == 0 {
+			continue
+		}
+		dates := make([]string, 0, len(counts))
+		for d := range counts {
+			dates = append(dates, d)
+		}
+		sort.Strings(dates)
+		byDay := make([]GisAreaTimelineDayCount, len(dates))
+		for i, d := range dates {
+			weekday := ""
+			if t, err := time.ParseInLocation("2006-01-02", d, vnLocation); err == nil {
+				weekday = weekdayNamesVI[t.Weekday()]
+			}
+			byDay[i] = GisAreaTimelineDayCount{Date: d, Weekday: weekday, Count: counts[d]}
+		}
+		tl.Slots[slot].ByDay = byDay
+	}
+	for i := range tl.Days {
+		if tl.Days[i].ReadingCount > 0 {
+			tl.Days[i].AvgTTI = round2(tl.Days[i].avgTTISum / float64(tl.Days[i].ReadingCount))
+		}
+	}
+
+	return tl, nil
 }

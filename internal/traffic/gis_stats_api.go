@@ -16,6 +16,7 @@ import (
 
 func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-stats", handleThongKeGisStats)
+	http.HandleFunc("/api/thong-ke/gis-area-timeline", handleThongKeGisAreaTimeline)
 }
 
 // handleThongKeGisStats  GET /api/thong-ke/gis-stats
@@ -56,4 +57,44 @@ func handleThongKeGisStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, report)
+}
+
+// handleThongKeGisAreaTimeline  GET /api/thong-ke/gis-area-timeline
+//
+//	?layerId=&featureId=&from=RFC3339&to=RFC3339&minTti=
+//
+// Backs the "chi tiết theo khung giờ" + "chi tiết theo ngày" charts shown
+// once a viewer clicks one area in the table or on the map — see
+// computeGisAreaTimeline's own doc comment.
+func handleThongKeGisAreaTimeline(w http.ResponseWriter, r *http.Request) {
+	if _, ok := auth.UserFromContext(r.Context()); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	q := r.URL.Query()
+	layerID := q.Get("layerId")
+	featureID := q.Get("featureId")
+	if layerID == "" || featureID == "" {
+		http.Error(w, "layerId and featureId are required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+
+	tl, err := computeGisAreaTimeline(layerID, featureID, from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, tl)
 }

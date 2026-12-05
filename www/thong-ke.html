@@ -223,11 +223,33 @@
       <div class="tk-legend" id="tkLegend"></div>
     </div>
 
+    <div class="tk-section" id="tkTimelineBox" style="display:none">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.4rem">
+        <div style="font-size:.85rem;font-weight:700" id="tkTimelineTitle"></div>
+        <button class="btn btn-secondary btn-sm" onclick="tkCloseTimeline()" title="Đóng chi tiết">✕ Đóng</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:1rem;margin-bottom:.4rem;font-size:.8rem">
+        <label><input type="radio" name="tkTimelineMetric" value="count" checked onchange="tkTimelineMetricChange()"> Số lần ùn</label>
+        <label><input type="radio" name="tkTimelineMetric" value="avgTti" onchange="tkTimelineMetricChange()"> TTI trung bình</label>
+      </div>
+      <div id="tkTimelineStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
+
+      <h3 style="margin-top:0">📊 Chi tiết theo khung giờ</h3>
+      <p class="tk-hint" id="tkTimelineHint"></p>
+      <div style="height:220px"><canvas id="tkTimelineChart"></canvas></div>
+      <div id="tkTimelineDayDetail" style="display:none;margin-top:.7rem;padding-top:.6rem;border-top:1px dashed var(--border);font-size:.8rem"></div>
+
+      <h3 style="margin-top:1.2rem">📅 Chi tiết theo ngày</h3>
+      <p class="tk-hint" id="tkDayChartHint"></p>
+      <div style="height:220px"><canvas id="tkDayChart"></canvas></div>
+    </div>
+
   </div>
 </main>
 
 <script src="https://unpkg.com/@vietmap/vietmap-gl-js@6.0.1/dist/vietmap-gl.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 <script src="app.js"></script>
 <script>
 // TK_MAX_RANGE_DAYS mirrors internal/traffic/flow_capture_history.go's
@@ -385,6 +407,7 @@ async function loadThongKe() {
   const layerId = document.getElementById('tkLayer').value;
   const statusEl = document.getElementById('tkStatus');
   const dqEl = document.getElementById('tkDataQuality');
+  tkCloseTimeline(); // a previously-open area's chi tiết may belong to a different layer/range now
   if (!layerId) { statusEl.textContent = 'Chọn 1 lớp dữ liệu GIS ở trên.'; return; }
   const range = tkRangeOrNull();
   if (!range) return;
@@ -551,6 +574,165 @@ function tkShowAreaOnMap(featureId, lngLat) {
   </div>`;
   _tkPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '240px' })
     .setLngLat(anchor).setHTML(html).addTo(_tkMap);
+
+  tkLoadTimeline(a);
+}
+
+// ── Chi tiết theo khung giờ + theo ngày, cho 1 khu vực đã chọn ──────────
+// "Khi click vào khu vực (trong bảng hoặc trong map) thì sẽ thể hiện chi
+// tiết theo khung giờ (biểu đồ) giống như trang gợi ý theo dõi tti. Và bổ
+// sung 1 biểu đồ thêm chi tiết theo ngày." — mirrors tti-suggest.html's
+// own ttsLoadTimeline/renderTtsTimelineChart/ttsShowTimelineSlotDetail,
+// plus a second, new top-level chart (renderTkDayChart) tti-suggest
+// doesn't have.
+let _tkTimelineChart = null;
+let _tkDayChart = null;
+let _tkCurrentTimeline = null; // last-loaded GisAreaTimeline — re-rendered locally on metric toggle, no re-fetch
+
+function tkTimelineMetric() {
+  const el = document.querySelector('input[name="tkTimelineMetric"]:checked');
+  return el ? el.value : 'count';
+}
+
+function tkTimelineMetricChange() {
+  if (_tkCurrentTimeline) { renderTkTimelineChart(_tkCurrentTimeline); renderTkDayChart(_tkCurrentTimeline); }
+}
+
+function tkCloseTimeline() {
+  document.getElementById('tkTimelineBox').style.display = 'none';
+}
+
+async function tkLoadTimeline(a) {
+  const box = document.getElementById('tkTimelineBox');
+  const statusEl = document.getElementById('tkTimelineStatus');
+  box.style.display = '';
+  document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'}`;
+
+  const layerId = document.getElementById('tkLayer').value;
+  const range = tkRangeOrNull();
+  if (!layerId || !range) { statusEl.textContent = 'Chọn lại lớp GIS và khoảng Từ ngày/Đến ngày hợp lệ ở bộ lọc phía trên.'; return; }
+
+  statusEl.textContent = 'Đang tải...';
+  try {
+    const qs = new URLSearchParams({
+      layerId, featureId: a.featureId,
+      from: range.from.toISOString(), to: range.to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+    });
+    const tl = await apiFetch('/api/thong-ke/gis-area-timeline?' + qs.toString());
+    _tkCurrentTimeline = tl;
+    renderTkTimelineChart(tl);
+    renderTkDayChart(tl);
+    const total = tl.slots.reduce((s, x) => s + x.count, 0);
+    statusEl.textContent = total
+      ? `✓ ${total.toLocaleString('vi-VN')} lần ùn trong khoảng đã chọn`
+      : 'Không có lần nào đạt mức ùn đã chọn trong khoảng này';
+  } catch (e) {
+    statusEl.textContent = '✗ Lỗi: ' + e.message;
+  }
+}
+
+function renderTkTimelineChart(tl) {
+  if (_tkTimelineChart) { _tkTimelineChart.destroy(); _tkTimelineChart = null; }
+  document.getElementById('tkTimelineDayDetail').style.display = 'none';
+
+  const isAvg = tkTimelineMetric() === 'avgTti';
+  document.getElementById('tkTimelineHint').textContent = isAvg
+    ? 'TTI trung bình theo khung giờ 30 phút — tính trên MỌI lượt quét (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.'
+    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.';
+
+  const labels = tl.slots.map(s => s.label.split('-')[0]);
+  const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
+  const grid = 'rgba(128,128,128,.15)';
+  const values = tl.slots.map(s => isAvg ? s.avgTti : s.count);
+  _tkTimelineChart = new Chart(document.getElementById('tkTimelineChart'), {
+    type: 'bar',
+    data: { labels, datasets: [{ data: values, backgroundColor: isAvg ? '#3b82f6' : '#ef4444', borderRadius: 3, maxBarThickness: 14 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      onClick: (evt, elements) => {
+        if (!elements.length) return;
+        tkShowTimelineSlotDetail(tl.slots[elements[0].index]);
+      },
+      onHover: (evt, elements) => { evt.native.target.style.cursor = elements.length ? 'pointer' : ''; },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => tl.slots[items[0].dataIndex].label,
+            label: c => isAvg
+              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.slots[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
+              : `${c.parsed.y} lần`,
+          },
+        },
+      },
+      scales: {
+        x: { ticks: { color: txt, maxRotation: 0, autoSkip: true, maxTicksLimit: 24, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
+      },
+    },
+  });
+}
+
+// tkShowTimelineSlotDetail renders one clicked slot's own per-day
+// breakdown (slot.byDay, already computed server-side), same "ngày - thứ:
+// N lần" list tti-suggest.html's ttsShowTimelineSlotDetail renders.
+function tkShowTimelineSlotDetail(slot) {
+  const el = document.getElementById('tkTimelineDayDetail');
+  el.style.display = '';
+  if (!slot.byDay || !slot.byDay.length) {
+    el.innerHTML = `<strong>${escHtml(slot.label)}</strong> — không có ngày nào đạt mức ùn đã chọn trong khung giờ này.`;
+    return;
+  }
+  const rows = slot.byDay.map(d => {
+    const [y, m, dd] = d.date.split('-');
+    return `<div style="display:flex;justify-content:space-between;gap:1rem;padding:.2rem 0;border-bottom:1px solid var(--border)">
+      <span>${dd}/${m}/${y} - ${escHtml(d.weekday)}</span>
+      <span style="color:var(--text-muted)">${d.count} lần</span>
+    </div>`;
+  }).join('');
+  el.innerHTML = `<strong>${escHtml(slot.label)}</strong> — ${slot.byDay.length} ngày có dữ liệu:
+    <div style="margin-top:.4rem;max-height:220px;overflow-y:auto">${rows}</div>`;
+}
+
+// renderTkDayChart — the NEW chart this request adds beyond tti-suggest's
+// own timeline: one bar per CALENDAR day across the whole chosen range
+// (tl.days, already zero-filled server-side for days with no matching
+// scan at all), instead of a time-of-day breakdown.
+function renderTkDayChart(tl) {
+  if (_tkDayChart) { _tkDayChart.destroy(); _tkDayChart = null; }
+
+  const isAvg = tkTimelineMetric() === 'avgTti';
+  document.getElementById('tkDayChartHint').textContent = isAvg
+    ? 'TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI lượt quét trong ngày đó.'
+    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn.';
+
+  const labels = tl.days.map(d => { const [, m, dd] = d.date.split('-'); return `${dd}/${m}`; });
+  const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
+  const grid = 'rgba(128,128,128,.15)';
+  const values = tl.days.map(d => isAvg ? d.avgTti : d.count);
+  _tkDayChart = new Chart(document.getElementById('tkDayChart'), {
+    type: 'bar',
+    data: { labels, datasets: [{ data: values, backgroundColor: isAvg ? '#3b82f6' : '#ef4444', borderRadius: 3, maxBarThickness: 24 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => { const d = tl.days[items[0].dataIndex]; return `${d.date} - ${d.weekday}`; },
+            label: c => isAvg
+              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
+              : `${c.parsed.y} lần`,
+          },
+        },
+      },
+      scales: {
+        x: { ticks: { color: txt, maxRotation: 60, minRotation: 0, autoSkip: true, maxTicksLimit: 31, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
+      },
+    },
+  });
 }
 
 (async () => {
