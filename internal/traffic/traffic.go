@@ -138,6 +138,7 @@ func Init() {
 	registerHeatmapReplayHandlers()
 	registerTtiSuggestHandlers()
 	registerWardBoundaryHandlers()
+	registerGisStatsHandlers()
 
 	// Auto-start worker if configured
 	if cfg.Running {

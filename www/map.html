@@ -682,6 +682,10 @@ body.sb-collapsed           { --map-left:0; }
       <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.69 18.933l.003.001c.106.059.212.085.312.085a.743.743 0 00.312-.085l.003-.001.006-.003.018-.01a6.788 6.788 0 00.397-.248c.24-.157.579-.396.975-.726.792-.66 1.819-1.636 2.845-2.853C16.447 12.6 18 9.95 18 7A6 6 0 006 7c0 2.95 1.553 5.6 3.44 7.993a19.646 19.646 0 002.846 2.853 11.65 11.65 0 00.976.726 6.967 6.967 0 00.407.258zM10 9a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
       Gợi ý tuyến TTI
     </a>
+    <a href="/thong-ke.html" class="nav-item" data-tab-require="thong_ke" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z"/><path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z"/></svg>
+      Thống kê
+    </a>
     <a href="/subadmin.html" class="nav-item" data-tab-require="subadmin" style="display:none">
       <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.661 2.237a2 2 0 01.678 0 11.947 11.947 0 007.078 2.749.5.5 0 01.479.425c.069.52.104 1.05.104 1.59 0 5.162-3.26 9.563-7.834 11.256a.48.48 0 01-.332 0C5.26 16.564 2 12.163 2 7c0-.538.035-1.069.104-1.589a.5.5 0 01.48-.425 11.947 11.947 0 007.077-2.75z" clip-rule="evenodd"/></svg>
       Sub Admin
@@ -873,7 +877,7 @@ body.sb-collapsed           { --map-left:0; }
       <button class="map-btn admin-only" id="btnStnTypes" style="display:none" title="Quản lý loại trạm &amp; ngưỡng màu">
         ⚙ Loại trạm
       </button>
-      <button class="map-btn admin-only" id="btnGisAdmin" style="display:none" title="Quản lý lớp &amp; điểm/đoạn dữ liệu GIS">
+      <button class="map-btn admin-only" id="btnGisAdmin" style="display:none" title="Quản lý lớp &amp; điểm/tuyến/vùng dữ liệu GIS">
         📂 Dữ liệu GIS (sửa)
       </button>
     </div>
@@ -994,7 +998,7 @@ body.sb-collapsed           { --map-left:0; }
 </div>
 
 <!-- ── "Dữ liệu GIS" admin panel (internal/gis Layer + Feature CRUD) ──
-     Only for lớp/điểm/đoạn GIS — KHÔNG quản lý Địa bàn (vẫn dùng
+     Only for lớp/điểm/tuyến/vùng GIS — KHÔNG quản lý Địa bàn (vẫn dùng
      #regionPanel/btnRegions riêng, backend độc lập — xem internal/gis
      gis.go's doc comment). 3 sub-views: danh sách lớp → sửa 1 lớp (+ danh
      sách điểm/đoạn của lớp đó) → sửa 1 điểm/đoạn. ──────────────────── -->
@@ -1011,7 +1015,7 @@ body.sb-collapsed           { --map-left:0; }
     <div id="gisFeatureDrawHint" style="font-size:.76rem;color:var(--accent);margin-bottom:.3rem"></div>
     <div style="display:flex;gap:.4rem;flex-wrap:wrap">
       <button class="btn btn-secondary" id="gisFeatureUndoPoint" style="font-size:.76rem;display:none">↩ Hoàn tác điểm</button>
-      <button class="btn btn-secondary" id="gisFeatureFinishLine" style="font-size:.76rem;display:none">✓ Xong vẽ đoạn</button>
+      <button class="btn btn-secondary" id="gisFeatureFinishLine" style="font-size:.76rem;display:none">✓ Xong (là tuyến)</button>
     </div>
   </div>
 
@@ -1055,13 +1059,16 @@ body.sb-collapsed           { --map-left:0; }
     </div>
 
     <div id="gisFeaturesSection" style="display:none">
-      <h5>Điểm / đoạn đường trong lớp</h5>
+      <h5>Điểm / tuyến / vùng trong lớp</h5>
       <div style="display:flex;gap:.3rem;flex-wrap:wrap">
         <button class="btn btn-secondary" id="gisFeatureAddPointBtn" style="font-size:.74rem;flex:1">+ Điểm mới</button>
-        <button class="btn btn-secondary" id="gisFeatureAddSegmentBtn" style="font-size:.74rem;flex:1">+ Đoạn mới</button>
+        <button class="btn btn-secondary" id="gisFeatureAddSegmentBtn" style="font-size:.74rem;flex:1">+ Tuyến/Vùng mới</button>
       </div>
-      <button class="btn btn-secondary" id="gisImportKmlBtn" style="font-size:.74rem;width:100%">⬆ Nhập Point/LineString từ KML/KMZ</button>
-      <p style="font-size:.68rem;color:var(--text-muted);margin:.2rem 0 0">File .kmz (vd xuất từ Google My Maps) sẽ tự lấy luôn icon biểu tượng làm icon của lớp này, nếu có.</p>
+      <p style="font-size:.66rem;color:var(--text-muted);margin:.15rem 0 0">
+        Khi vẽ tuyến/vùng: click từng điểm theo đường đi; click lại vào điểm đầu tiên (chấm trắng viền đậm) để khép thành <b>vùng</b>, hoặc bấm "✓ Xong (là tuyến)" để kết thúc thành <b>tuyến</b> không khép.
+      </p>
+      <button class="btn btn-secondary" id="gisImportKmlBtn" style="font-size:.74rem;width:100%">⬆ Nhập Point/LineString/Polygon từ KML/KMZ</button>
+      <p style="font-size:.68rem;color:var(--text-muted);margin:.2rem 0 0">File .kmz (vd xuất từ Google My Maps) sẽ tự lấy luôn icon biểu tượng làm icon của lớp này, nếu có. Placemark dạng Polygon luôn được nhập thành vùng, không cần bán kính.</p>
       <input type="file" id="gisImportKmlFile" accept=".kml,.kmz" style="display:none">
       <div id="gisFeatureListWrap"></div>
     </div>
@@ -1069,14 +1076,21 @@ body.sb-collapsed           { --map-left:0; }
 
   <div id="gisFeatureEditView" style="display:none">
     <div>
-      <label>Tên điểm/đoạn</label>
+      <label>Tên điểm/tuyến/vùng</label>
       <input type="text" id="gisFeatureLabel" placeholder="VD: Ngã tư Hàng Xanh">
     </div>
-    <div>
-      <label>Bán kính (m) — từ điểm, hoặc từ đoạn đường</label>
+    <div id="gisFeatureRadiusWrap">
+      <label>Bán kính (m) — từ điểm, hoặc từ tuyến đường</label>
       <input type="number" id="gisFeatureRadius" min="1" step="1" value="100">
     </div>
+    <div id="gisFeatureGeomEditWrap" style="display:none;padding:.4rem .5rem;border-radius:6px;background:var(--surface2);border:1px solid var(--border)">
+      <div id="gisFeatureGeomEditHint" style="font-size:.7rem;color:var(--text-muted);margin-bottom:.35rem">
+        Kéo từng điểm trên bản đồ để sửa vị trí. Click vào khoảng trống trên bản đồ để thêm điểm mới vào cuối. Double-click vào 1 điểm để xóa điểm đó.
+      </div>
+      <button class="btn btn-secondary" id="gisFeatureGeomEditDoneBtn" style="font-size:.74rem;width:100%">✓ Xong sửa hình dạng</button>
+    </div>
     <div style="display:flex;gap:.4rem;flex-wrap:wrap;margin-top:.2rem">
+      <button class="btn btn-secondary" id="gisFeatureEditGeomBtn" style="font-size:.8rem;display:none">✏️ Sửa hình dạng</button>
       <button class="btn btn-primary" id="gisFeatureSaveBtn" style="flex:1;font-size:.8rem">💾 Lưu</button>
       <button class="btn btn-secondary" id="gisFeatureCancelBtn" style="font-size:.8rem">Hủy</button>
       <button class="btn btn-danger" id="gisFeatureDeleteBtn" style="font-size:.8rem;display:none">🗑</button>
@@ -1957,6 +1971,7 @@ async function initMap(apiKey) {
     if (_regionDrawing) { addRegionPoint(e.lngLat); return; }
     if (_routeMode) { addRoutePoint(e.lngLat); return; }
     if (_gisFeatureDrawing) { addGisFeaturePoint(e.lngLat); return; }
+    if (_gisGeomEditing) { addGisEditVertex(e.lngLat); return; }
     const feat  = e.features[0];
     const src   = map.getSource('cameras');
     const coord = feat.geometry.coordinates.slice();
@@ -1982,6 +1997,7 @@ async function initMap(apiKey) {
     if (_regionDrawing) { addRegionPoint(e.lngLat); return; }
     if (_routeMode) { addRoutePoint(e.lngLat); return; }
     if (_gisFeatureDrawing) { addGisFeaturePoint(e.lngLat); return; }
+    if (_gisGeomEditing) { addGisEditVertex(e.lngLat); return; }
     if (_editMode) return;
     const id = e.features[0].properties.id;
     if (_searchMode) { runSearch(e.lngLat, getRadiusKm()); return; }
@@ -2007,7 +2023,7 @@ async function initMap(apiKey) {
     });
     map.on('mouseenter', layerId, () => map.getCanvas().style.cursor = 'pointer');
     map.on('mouseleave', layerId, () => map.getCanvas().style.cursor =
-      (_regionDrawing || _routeMode || _gisFeatureDrawing || _incidentAddMode || _searchMode) ? 'crosshair' : '');
+      (_regionDrawing || _routeMode || _gisFeatureDrawing || _gisGeomEditing || _incidentAddMode || _searchMode) ? 'crosshair' : '');
   });
 
   map.on('click', e => {
@@ -2023,6 +2039,7 @@ async function initMap(apiKey) {
     if (_regionDrawing) { addRegionPoint(e.lngLat); return; }
     if (_routeMode) { addRoutePoint(e.lngLat); return; }
     if (_gisFeatureDrawing) { addGisFeaturePoint(e.lngLat); return; }
+    if (_gisGeomEditing) { addGisEditVertex(e.lngLat); return; }
     if (_searchMode) { runSearch(e.lngLat, getRadiusKm()); return; }
     if (_editMode) {
       document.getElementById('editLat').value = e.lngLat.lat.toFixed(6);
@@ -2058,10 +2075,10 @@ async function initMap(apiKey) {
       // the only thing Traffic Event mode changes), so the cursor should
       // say so — otherwise hovering a camera shows the same crosshair as
       // empty map, which reads as "not clickable" when it still is.
-      if (!_editMode && !_regionDrawing && !_routeMode && !_gisFeatureDrawing) map.getCanvas().style.cursor = 'pointer';
+      if (!_editMode && !_regionDrawing && !_routeMode && !_gisFeatureDrawing && !_gisGeomEditing) map.getCanvas().style.cursor = 'pointer';
     });
     map.on('mouseleave', layer, () => {
-      map.getCanvas().style.cursor = (_regionDrawing || _routeMode || _gisFeatureDrawing || _incidentAddMode) ? 'crosshair' : (_searchMode ? 'crosshair' : '');
+      map.getCanvas().style.cursor = (_regionDrawing || _routeMode || _gisFeatureDrawing || _gisGeomEditing || _incidentAddMode) ? 'crosshair' : (_searchMode ? 'crosshair' : '');
     });
   });
 
@@ -3516,8 +3533,9 @@ async function refreshIncidentLocationSuggestions() {
     if (res && res.match) {
       congestionChk.checked = true;
       congestionNote.style.display = '';
-      congestionNote.textContent = '✓ Tự động tích — cách "' + res.label +
-        '" khoảng ' + res.distance_m + 'm (bán kính ' + Math.round(res.radius_m) + 'm). Có thể bỏ tích nếu sai.';
+      congestionNote.textContent = res.radius_m > 0
+        ? ('✓ Tự động tích — cách "' + res.label + '" khoảng ' + res.distance_m + 'm (bán kính ' + Math.round(res.radius_m) + 'm). Có thể bỏ tích nếu sai.')
+        : ('✓ Tự động tích — nằm trong vùng "' + res.label + '". Có thể bỏ tích nếu sai.');
     } else {
       congestionChk.checked = false;
       congestionNote.style.display = 'none';
@@ -4298,17 +4316,17 @@ function gisFeaturePopupHTML(feature) {
 // click, same hover/cursor convention as unclustered-point/clusters above.
 function wireGisPointPopups(layerId) {
   map.on('mouseenter', layerId, () => {
-    if (!_editMode && !_regionDrawing && !_routeMode && !_gisFeatureDrawing) map.getCanvas().style.cursor = 'pointer';
+    if (!_editMode && !_regionDrawing && !_routeMode && !_gisFeatureDrawing && !_gisGeomEditing) map.getCanvas().style.cursor = 'pointer';
   });
   map.on('mouseleave', layerId, () => {
-    map.getCanvas().style.cursor = (_regionDrawing || _routeMode || _gisFeatureDrawing || _incidentAddMode) ? 'crosshair' : (_searchMode ? 'crosshair' : '');
+    map.getCanvas().style.cursor = (_regionDrawing || _routeMode || _gisFeatureDrawing || _gisGeomEditing || _incidentAddMode) ? 'crosshair' : (_searchMode ? 'crosshair' : '');
   });
   map.on('click', layerId, e => {
     // Any active drawing/edit mode takes priority — same precedence the
     // camera-marker click handlers give those modes — so clicking a GIS
     // marker while drawing a region/route/feature still places a point
     // instead of popping up unrelated info.
-    if (_regionDrawing || _routeMode || _gisFeatureDrawing || _editMode) return;
+    if (_regionDrawing || _routeMode || _gisFeatureDrawing || _gisGeomEditing || _editMode) return;
     const feat = e.features[0];
     new vietmapgl.Popup({ closeButton: true, maxWidth: '240px' })
       .setLngLat(feat.geometry.coordinates.slice())
@@ -4333,14 +4351,21 @@ function redrawGisRegionsLayer() {
   map.getSource('gis-regions-fill').setData({ type: 'FeatureCollection', features });
 }
 
-// gisFeatureAreaPolygon computes the circle (point) or corridor-buffer
-// (segment) polygon for one Feature, in the SAME way the proximity check
-// that drives the incident form's auto-tick defines "near" — not the exact
-// same code path (that one's a simple distance test, this is a filled
-// polygon for display), but the same radius/geometry semantics, so what's
+// gisFeatureAreaPolygon computes the circle (point), corridor-buffer
+// (segment), or boundary (polygon — the ring IS the area, no buffer) for
+// one Feature, in the SAME way the proximity check that drives the
+// incident form's auto-tick defines "near"/"inside" — not the exact same
+// code path (that one's a simple distance/point-in-polygon test, this is a
+// filled polygon for display), but the same geometry semantics, so what's
 // drawn on the map always matches what the form will auto-detect.
 function gisFeatureAreaPolygon(f, color) {
   try {
+    if (f.kind === 'polygon' && f.line && f.line.length >= 3) {
+      const ring = f.line.concat([f.line[0]]); // close for GeoJSON
+      const poly = turf.polygon([ring]);
+      poly.properties = { color };
+      return poly;
+    }
     const km = (f.radius_m || 0) / 1000;
     if (km <= 0) return null;
     if (f.kind === 'point') {
@@ -4519,7 +4544,7 @@ function renderGisMenu() {
           <label class="map-subtree-item">
             <input type="checkbox" class="gis-feature-chk" data-id="${escHtml(f.id)}" ${_hiddenGisFeatureIds.has(f.id) ? '' : 'checked'}>
             <span class="gis-row-name" title="${escHtml(f.label || '(không tên)')}">${escHtml(f.label || '(không tên)')}</span>
-            <span class="gis-row-meta">${f.kind === 'segment' ? 'đoạn' : 'điểm'} · R${Math.round(f.radius_m || 0)}m</span>
+            <span class="gis-row-meta">${gisFeatureKindMeta(f)}</span>
           </label>`).join('');
     return `
       <div class="map-subtree" data-layer-id="${escHtml(layer.id)}">
@@ -4593,16 +4618,31 @@ document.getElementById('gisRegionsToggleHdr').addEventListener('click', e => {
 
 // ── "📂 Dữ liệu GIS" admin panel — Layer + Feature CRUD ─────────────────
 // Separate from the Địa bàn DRAW tool (#regionPanel) — this only manages
-// internal/gis Layers/Features (admin-only). Point/segment drawing reuses
-// the same "map clicks captured while a mode flag is true" convention as
-// _regionDrawing/_routeMode (see the map.on('click', ...) handlers above
-// and their cursor logic).
+// internal/gis Layers/Features (admin-only). Point/segment/polygon drawing
+// reuses the same "map clicks captured while a mode flag is true"
+// convention as _regionDrawing/_routeMode (see the map.on('click', ...)
+// handlers above and their cursor logic).
+//
+// Drawing a line ("tuyến/vùng mới") doesn't ask up front whether the
+// result will be a segment or a polygon — same convention Google Earth and
+// OSM editors (iD, JOSM) use: keep clicking points; click back on the
+// FIRST point once >= 3 points exist to CLOSE the ring (→ vùng/polygon),
+// or finish without closing (the "✓ Xong (là tuyến)" button) to leave it
+// open (→ tuyến/segment). See addGisFeaturePoint()/finishGisFeatureDraw().
 let _editingGisLayerID = null;    // which layer is open in the editor (null = layer list view)
 let _editingGisFeatureID = null;  // null while creating a new feature
-let _gisFeatureGeom = null;       // {kind:'point',lat,lng} | {kind:'segment',line:[[lng,lat],...]}
+let _gisFeatureGeom = null;       // {kind:'point',lat,lng} | {kind:'segment'|'polygon',line:[[lng,lat],...]}
 let _gisFeatureDrawing = false;   // true while map clicks should be captured for a NEW feature
-let _gisFeatureDrawKind = null;   // 'point' | 'segment' — only meaningful while _gisFeatureDrawing
-let _gisDraftLine = [];           // accumulates while drawing a segment
+let _gisFeatureDrawKind = null;   // 'point' | 'line' — only meaningful while _gisFeatureDrawing ('line' becomes 'segment' or 'polygon' once finished)
+let _gisDraftLine = [];           // accumulates while drawing a line
+const GIS_CLOSE_RING_PX = 14;     // click-to-close tolerance, in screen pixels, around the line's first point
+
+// ── Geometry EDIT mode for an EXISTING feature (point/segment/polygon) ──
+// Draggable vertex markers overlay the map while active; dragging/adding/
+// removing a vertex mutates _gisFeatureGeom directly, so "💾 Lưu" always
+// submits whatever the markers currently show, no separate "commit" step.
+let _gisGeomEditing = false;
+let _gisEditVertexMarkers = [];   // vietmapgl Marker instances, one per vertex (or the single point marker)
 
 function openGisAdminPanel() {
   document.getElementById('gisAdminPanel').classList.add('show');
@@ -4713,7 +4753,7 @@ document.getElementById('gisLayerSaveBtn').addEventListener('click', async () =>
 });
 
 document.getElementById('gisLayerDeleteBtn').addEventListener('click', async () => {
-  if (!_editingGisLayerID || !confirm('Xóa lớp này và toàn bộ điểm/đoạn bên trong?')) return;
+  if (!_editingGisLayerID || !confirm('Xóa lớp này và toàn bộ điểm/tuyến/vùng bên trong?')) return;
   try {
     await apiFetch('/api/gis/layers/' + encodeURIComponent(_editingGisLayerID), { method: 'DELETE' });
     await loadGisMenuData();
@@ -4722,7 +4762,13 @@ document.getElementById('gisLayerDeleteBtn').addEventListener('click', async () 
   } catch (err) { toast('Lỗi: ' + err.message, 'error'); }
 });
 
-// ── Feature (điểm/đoạn) CRUD within the currently-open layer ────────────
+// ── Feature (điểm/tuyến/vùng) CRUD within the currently-open layer ──────
+
+function gisFeatureKindMeta(f) {
+  if (f.kind === 'polygon') return 'vùng · ' + ((f.line || []).length) + ' điểm';
+  if (f.kind === 'segment') return 'tuyến · R' + Math.round(f.radius_m || 0) + 'm';
+  return 'điểm · R' + Math.round(f.radius_m || 0) + 'm';
+}
 
 function renderGisFeatureListWrap(layerID) {
   const wrap = document.getElementById('gisFeatureListWrap');
@@ -4730,13 +4776,13 @@ function renderGisFeatureListWrap(layerID) {
   const layer = _gisLayers.find(l => l.id === layerID);
   const feats = (layer && layer.features) || [];
   if (feats.length === 0) {
-    wrap.innerHTML = '<div class="gis-empty">Chưa có điểm/đoạn nào</div>';
+    wrap.innerHTML = '<div class="gis-empty">Chưa có điểm/tuyến/vùng nào</div>';
     return;
   }
   wrap.innerHTML = feats.map(f => `
     <div class="gis-feature-row" data-id="${escHtml(f.id)}">
       <span class="gis-row-name">${escHtml(f.label || '(không tên)')}</span>
-      <span class="gis-row-meta">${f.kind === 'segment' ? 'đoạn' : 'điểm'} · R${Math.round(f.radius_m || 0)}m</span>
+      <span class="gis-row-meta">${gisFeatureKindMeta(f)}</span>
     </div>`).join('');
   wrap.querySelectorAll('.gis-feature-row').forEach(row => {
     row.addEventListener('click', () => {
@@ -4747,10 +4793,10 @@ function renderGisFeatureListWrap(layerID) {
 }
 
 document.getElementById('gisFeatureAddPointBtn').addEventListener('click', () => startGisFeatureDraw('point'));
-document.getElementById('gisFeatureAddSegmentBtn').addEventListener('click', () => startGisFeatureDraw('segment'));
+document.getElementById('gisFeatureAddSegmentBtn').addEventListener('click', () => startGisFeatureDraw('line'));
 
 function startGisFeatureDraw(kind) {
-  if (!map) { toast('Bản đồ chưa sẵn sàng — không thể vẽ điểm/đoạn lúc này', 'error'); return; }
+  if (!map) { toast('Bản đồ chưa sẵn sàng — không thể vẽ điểm/tuyến/vùng lúc này', 'error'); return; }
   _gisFeatureDrawKind = kind;
   _gisDraftLine = [];
   _gisFeatureDrawing = true;
@@ -4760,18 +4806,32 @@ function startGisFeatureDraw(kind) {
   const hint = document.getElementById('gisFeatureDrawHint');
   hint.textContent = kind === 'point'
     ? 'Click lên bản đồ để đặt điểm.'
-    : 'Click lên bản đồ để thêm từng điểm của đoạn đường, xong bấm "✓ Xong vẽ đoạn" (tối thiểu 2 điểm).';
-  document.getElementById('gisFeatureUndoPoint').style.display = kind === 'segment' ? '' : 'none';
-  document.getElementById('gisFeatureFinishLine').style.display = kind === 'segment' ? '' : 'none';
+    : 'Click lên bản đồ để thêm từng điểm. Click lại vào điểm đầu tiên (từ điểm thứ 3) để khép thành VÙNG, hoặc bấm "✓ Xong (là tuyến)" để kết thúc thành TUYẾN (tối thiểu 2 điểm).';
+  document.getElementById('gisFeatureUndoPoint').style.display = kind === 'line' ? '' : 'none';
+  document.getElementById('gisFeatureFinishLine').style.display = kind === 'line' ? '' : 'none';
   document.getElementById('gisLayerEditView').style.display = 'none';
   document.getElementById('gisFeatureEditView').style.display = 'none';
 }
 
+// addGisFeaturePoint: one map click while drawing a NEW feature.
+// Google-Earth/OSM-editor convention for the 'line' kind — once at least 3
+// points are already down, clicking back within GIS_CLOSE_RING_PX screen
+// pixels of the FIRST point closes the ring (→ polygon/vùng) instead of
+// adding a new, almost-duplicate point there.
 function addGisFeaturePoint(lngLat) {
   if (_gisFeatureDrawKind === 'point') {
     _gisFeatureGeom = { kind: 'point', lat: lngLat.lat, lng: lngLat.lng };
     finishGisFeatureDraw();
-  } else if (_gisFeatureDrawKind === 'segment') {
+  } else if (_gisFeatureDrawKind === 'line') {
+    if (_gisDraftLine.length >= 3) {
+      const startPx = map.project(_gisDraftLine[0]);
+      const clickPx = map.project([lngLat.lng, lngLat.lat]);
+      const dx = startPx.x - clickPx.x, dy = startPx.y - clickPx.y;
+      if (Math.sqrt(dx * dx + dy * dy) <= GIS_CLOSE_RING_PX) {
+        finishGisFeatureDraw('polygon');
+        return;
+      }
+    }
     _gisDraftLine.push([lngLat.lng, lngLat.lat]);
     updateGisDraftLayer();
   }
@@ -4781,11 +4841,18 @@ document.getElementById('gisFeatureUndoPoint').addEventListener('click', () => {
   _gisDraftLine.pop();
   updateGisDraftLayer();
 });
-document.getElementById('gisFeatureFinishLine').addEventListener('click', finishGisFeatureDraw);
+document.getElementById('gisFeatureFinishLine').addEventListener('click', () => finishGisFeatureDraw('segment'));
 
-function finishGisFeatureDraw() {
-  if (_gisFeatureDrawKind === 'segment') {
-    if (_gisDraftLine.length < 2) { toast('Cần ít nhất 2 điểm cho đoạn đường', 'error'); return; }
+// finishGisFeatureDraw: closeAs is 'polygon' when the user clicked back on
+// the start point (see addGisFeaturePoint above), or 'segment' when they
+// pressed "✓ Xong (là tuyến)" instead — undefined/'point' for the simple
+// point-drop path, which has already set _gisFeatureGeom itself.
+function finishGisFeatureDraw(closeAs) {
+  if (closeAs === 'polygon') {
+    if (_gisDraftLine.length < 3) { toast('Cần ít nhất 3 điểm để khép vùng', 'error'); return; }
+    _gisFeatureGeom = { kind: 'polygon', line: _gisDraftLine.slice() };
+  } else if (closeAs === 'segment') {
+    if (_gisDraftLine.length < 2) { toast('Cần ít nhất 2 điểm cho tuyến đường', 'error'); return; }
     _gisFeatureGeom = { kind: 'segment', line: _gisDraftLine.slice() };
   }
   stopGisFeatureDrawing();
@@ -4797,6 +4864,7 @@ function stopGisFeatureDrawing() {
   _gisFeatureDrawing = false;
   _gisFeatureDrawKind = null;
   _gisDraftLine = [];
+  stopGisFeatureGeomEdit();
   if (map && map.getSource('gis-draft-line')) {
     map.getSource('gis-draft-line').setData(emptyFC());
     map.getSource('gis-draft-points').setData(emptyFC());
@@ -4816,7 +4884,16 @@ function ensureGisDraftLayer() {
       paint: { 'line-color': '#f59e0b', 'line-width': 3, 'line-dasharray': [1, 1] } });
     map.addSource('gis-draft-points', { type: 'geojson', data: emptyFC() });
     map.addLayer({ id: 'gis-draft-points-layer', type: 'circle', source: 'gis-draft-points',
-      paint: { 'circle-radius': 5, 'circle-color': '#fff', 'circle-stroke-width': 2, 'circle-stroke-color': '#f59e0b' } });
+      // 'closable' (data-driven) highlights the FIRST point once the draft
+      // has >= 3 points — a bigger, green-ringed target showing the user
+      // exactly where to click back to close the ring into a vùng, the
+      // same visual cue Google Earth/iD/JOSM give their own start node.
+      paint: {
+        'circle-radius': ['case', ['get', 'closable'], 8, 5],
+        'circle-color': '#fff',
+        'circle-stroke-width': ['case', ['get', 'closable'], 3, 2],
+        'circle-stroke-color': ['case', ['get', 'closable'], '#22c55e', '#f59e0b'],
+      } });
   }
 }
 
@@ -4825,40 +4902,56 @@ function updateGisDraftLayer() {
   const lineFeatures = _gisDraftLine.length >= 2
     ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: _gisDraftLine } }] : [];
   map.getSource('gis-draft-line').setData({ type: 'FeatureCollection', features: lineFeatures });
-  const pointFeatures = _gisDraftLine.map(c => ({ type: 'Feature', geometry: { type: 'Point', coordinates: c } }));
+  const closable = _gisDraftLine.length >= 3;
+  const pointFeatures = _gisDraftLine.map((c, idx) => ({
+    type: 'Feature', properties: { closable: closable && idx === 0 }, geometry: { type: 'Point', coordinates: c } }));
   map.getSource('gis-draft-points').setData({ type: 'FeatureCollection', features: pointFeatures });
 }
 
-// openGisFeatureEditor: an EXISTING feature — geometry stays as saved,
-// only label/radius are editable here (re-drawing isn't supported; delete
-// + re-add if the shape itself needs to change).
+// openGisFeatureEditor: an EXISTING feature — label/radius are editable
+// directly here; the geometry itself opens for editing via "✏️ Sửa hình
+// dạng" (see startGisFeatureGeomEdit) instead of needing delete + re-add.
 function openGisFeatureEditor(feature) {
   _editingGisFeatureID = feature.id;
-  _gisFeatureGeom = feature.kind === 'segment'
-    ? { kind: 'segment', line: feature.line || [] }
-    : { kind: 'point', lat: feature.lat, lng: feature.lng };
+  if (feature.kind === 'segment' || feature.kind === 'polygon') {
+    _gisFeatureGeom = { kind: feature.kind, line: feature.line || [] };
+  } else {
+    _gisFeatureGeom = { kind: 'point', lat: feature.lat, lng: feature.lng };
+  }
   openGisFeatureEditorFields(feature);
 }
 
 function openGisFeatureEditorFields(existing) {
+  stopGisFeatureGeomEdit();
   document.getElementById('gisLayerEditView').style.display = 'none';
   document.getElementById('gisFeatureEditView').style.display = '';
   document.getElementById('gisFeatureLabel').value = existing ? (existing.label || '') : '';
   document.getElementById('gisFeatureRadius').value = existing ? existing.radius_m : 100;
+  document.getElementById('gisFeatureRadiusWrap').style.display = (_gisFeatureGeom && _gisFeatureGeom.kind === 'polygon') ? 'none' : '';
   document.getElementById('gisFeatureDeleteBtn').style.display = existing ? '' : 'none';
+  // Editing geometry needs an existing feature already placed on the map —
+  // a brand-new, not-yet-saved draft is edited by just continuing to draw.
+  document.getElementById('gisFeatureEditGeomBtn').style.display = existing ? '' : 'none';
 }
 
 document.getElementById('gisFeatureCancelBtn').addEventListener('click', () => {
   stopGisFeatureDrawing();
+  stopGisFeatureGeomEdit();
   const layer = _gisLayers.find(l => l.id === _editingGisLayerID);
   if (layer) openGisLayerEditor(layer); else showGisLayerListView();
 });
 
 document.getElementById('gisFeatureSaveBtn').addEventListener('click', async () => {
   if (!_editingGisLayerID) { toast('Chưa chọn lớp', 'error'); return; }
-  if (!_gisFeatureGeom) { toast('Chưa có vị trí — bấm "+ Điểm mới" hoặc "+ Đoạn mới"', 'error'); return; }
-  const radius = parseFloat(document.getElementById('gisFeatureRadius').value);
-  if (!(radius > 0)) { toast('Bán kính phải > 0', 'error'); return; }
+  if (!_gisFeatureGeom) { toast('Chưa có vị trí — bấm "+ Điểm mới" hoặc "+ Tuyến/Vùng mới"', 'error'); return; }
+  const isPolygon = _gisFeatureGeom.kind === 'polygon';
+  let radius = 0;
+  if (!isPolygon) {
+    radius = parseFloat(document.getElementById('gisFeatureRadius').value);
+    if (!(radius > 0)) { toast('Bán kính phải > 0', 'error'); return; }
+  } else if ((_gisFeatureGeom.line || []).length < 3) {
+    toast('Vùng cần ít nhất 3 điểm', 'error'); return;
+  }
   const body = {
     label: document.getElementById('gisFeatureLabel').value.trim(),
     kind: _gisFeatureGeom.kind,
@@ -4881,7 +4974,7 @@ document.getElementById('gisFeatureSaveBtn').addEventListener('click', async () 
 });
 
 document.getElementById('gisFeatureDeleteBtn').addEventListener('click', async () => {
-  if (!_editingGisFeatureID || !confirm('Xóa điểm/đoạn này?')) return;
+  if (!_editingGisFeatureID || !confirm('Xóa điểm/tuyến/vùng này?')) return;
   try {
     await apiFetch('/api/gis/layers/' + encodeURIComponent(_editingGisLayerID) + '/features/' + encodeURIComponent(_editingGisFeatureID), { method: 'DELETE' });
     await loadGisMenuData();
@@ -4890,6 +4983,114 @@ document.getElementById('gisFeatureDeleteBtn').addEventListener('click', async (
     if (layer) openGisLayerEditor(layer); else showGisLayerListView();
   } catch (err) { toast('Lỗi: ' + err.message, 'error'); }
 });
+
+// ── Geometry EDIT mode — reposition/add/remove vertices of an EXISTING
+// point/segment/polygon feature directly on the map, instead of having to
+// delete + re-draw it from scratch. Dragging/adding/removing a vertex
+// mutates _gisFeatureGeom in place, so "💾 Lưu" above always submits
+// whatever the markers currently show.
+document.getElementById('gisFeatureEditGeomBtn').addEventListener('click', startGisFeatureGeomEdit);
+document.getElementById('gisFeatureGeomEditDoneBtn').addEventListener('click', stopGisFeatureGeomEdit);
+
+function startGisFeatureGeomEdit() {
+  if (!map || !_gisFeatureGeom) return;
+  _gisGeomEditing = true;
+  ensureGisDraftLayer();
+  document.getElementById('gisFeatureGeomEditWrap').style.display = '';
+  document.getElementById('gisFeatureEditGeomBtn').style.display = 'none';
+  rebuildGisEditVertexMarkers();
+  updateGisEditPreview();
+}
+
+// stopGisFeatureGeomEdit is also called whenever the feature editor itself
+// closes (Lưu/Hủy/Xóa, switching layers, closing the panel) — harmless
+// no-op when geometry-edit mode isn't active.
+function stopGisFeatureGeomEdit() {
+  _gisGeomEditing = false;
+  _gisEditVertexMarkers.forEach(m => m.remove());
+  _gisEditVertexMarkers = [];
+  const wrap = document.getElementById('gisFeatureGeomEditWrap');
+  if (wrap) wrap.style.display = 'none';
+  const editBtn = document.getElementById('gisFeatureEditGeomBtn');
+  if (editBtn) editBtn.style.display = _editingGisFeatureID ? '' : 'none';
+  if (map && map.getSource('gis-draft-line')) {
+    map.getSource('gis-draft-line').setData(emptyFC());
+    map.getSource('gis-draft-points').setData(emptyFC());
+  }
+}
+
+function rebuildGisEditVertexMarkers() {
+  _gisEditVertexMarkers.forEach(m => m.remove());
+  _gisEditVertexMarkers = [];
+  if (!_gisGeomEditing || !_gisFeatureGeom) return;
+
+  if (_gisFeatureGeom.kind === 'point') {
+    const marker = new vietmapgl.Marker({ draggable: true, color: '#f59e0b' })
+      .setLngLat([_gisFeatureGeom.lng, _gisFeatureGeom.lat]).addTo(map);
+    marker.on('dragend', () => {
+      const ll = marker.getLngLat();
+      _gisFeatureGeom.lat = ll.lat;
+      _gisFeatureGeom.lng = ll.lng;
+    });
+    _gisEditVertexMarkers.push(marker);
+    return;
+  }
+
+  const line = _gisFeatureGeom.line || (_gisFeatureGeom.line = []);
+  const minPts = _gisFeatureGeom.kind === 'polygon' ? 3 : 2;
+  line.forEach((pt, idx) => {
+    const marker = new vietmapgl.Marker({ draggable: true, color: idx === 0 ? '#22c55e' : '#f59e0b' })
+      .setLngLat(pt).addTo(map);
+    const onMove = () => {
+      const ll = marker.getLngLat();
+      line[idx] = [ll.lng, ll.lat];
+      updateGisEditPreview();
+    };
+    marker.on('drag', onMove);
+    marker.on('dragend', onMove);
+    // Double-click a vertex to delete it — guarded so a segment/polygon
+    // can never be edited down below its own minimum point count.
+    marker.getElement().addEventListener('dblclick', ev => {
+      ev.stopPropagation();
+      if (line.length <= minPts) { toast('Không thể xóa — cần tối thiểu ' + minPts + ' điểm', 'error'); return; }
+      line.splice(idx, 1);
+      rebuildGisEditVertexMarkers();
+      updateGisEditPreview();
+    });
+    _gisEditVertexMarkers.push(marker);
+  });
+}
+
+// addGisEditVertex: a click on empty map area (not on an existing vertex
+// marker — those are separate DOM elements the map's own 'click' handlers
+// never see) while geometry-edit mode is active appends a new vertex at
+// the end of the line/ring. Point features have nothing to append to —
+// repositioning happens purely by dragging their one marker.
+function addGisEditVertex(lngLat) {
+  if (!_gisGeomEditing || !_gisFeatureGeom || _gisFeatureGeom.kind === 'point') return;
+  const line = _gisFeatureGeom.line || (_gisFeatureGeom.line = []);
+  line.push([lngLat.lng, lngLat.lat]);
+  rebuildGisEditVertexMarkers();
+  updateGisEditPreview();
+}
+
+// updateGisEditPreview draws a dashed line connecting the current vertices
+// (closed back to the first point for a polygon) on the shared gis-draft-
+// line source — the draggable Markers themselves are the actual vertex
+// handles, this is just a visual guide between them.
+function updateGisEditPreview() {
+  if (!map || !map.getSource('gis-draft-line')) return;
+  map.getSource('gis-draft-points').setData(emptyFC()); // markers show the points; nothing to draw here
+  if (!_gisFeatureGeom || _gisFeatureGeom.kind === 'point') {
+    map.getSource('gis-draft-line').setData(emptyFC());
+    return;
+  }
+  const line = _gisFeatureGeom.line || [];
+  const coords = _gisFeatureGeom.kind === 'polygon' && line.length >= 3 ? line.concat([line[0]]) : line;
+  const lineFeatures = coords.length >= 2
+    ? [{ type: 'Feature', geometry: { type: 'LineString', coordinates: coords } }] : [];
+  map.getSource('gis-draft-line').setData({ type: 'FeatureCollection', features: lineFeatures });
+}
 
 // ── KML/KMZ import for Point/LineString into the currently-open layer ───
 // Separate tool from #regionImportKmlFile above (Polygon-only, for Địa
@@ -4916,13 +5117,15 @@ document.getElementById('gisImportKmlFile').addEventListener('change', async e =
   // Whether the file has points/segments is only known after the server
   // parses it (especially for .kmz), so ask for both radii up front — a
   // radius for a kind the file turns out not to have is simply unused.
+  // Polygon placemarks need no radius prompt at all — their own boundary
+  // already defines the area — so leaving both radii at 0 is still a
+  // valid import (e.g. a polygon-only KML).
   const pStr = prompt('Bán kính áp dụng cho các điểm (m) — để trống nếu file không có điểm:', '100');
   if (pStr === null) return;
-  const sStr = prompt('Bán kính áp dụng cho các đoạn đường (m) — để trống nếu file không có đoạn:', '50');
+  const sStr = prompt('Bán kính áp dụng cho các tuyến đường (m) — để trống nếu file không có tuyến:', '50');
   if (sStr === null) return;
   const pointRadius = parseFloat(pStr) || 0;
   const segmentRadius = parseFloat(sStr) || 0;
-  if (pointRadius <= 0 && segmentRadius <= 0) { alert('Cần nhập ít nhất 1 bán kính hợp lệ.'); return; }
 
   const fd = new FormData();
   fd.append('file', file);
@@ -4934,7 +5137,7 @@ document.getElementById('gisImportKmlFile').addEventListener('change', async e =
     await loadGisMenuData();
     const layer = _gisLayers.find(l => l.id === _editingGisLayerID);
     if (layer) openGisLayerEditor(layer);
-    alert(`Đã nhập ${res.points_created} điểm, ${res.segments_created} đoạn đường.` +
+    alert(`Đã nhập ${res.points_created} điểm, ${res.segments_created} tuyến, ${res.polygons_created || 0} vùng.` +
           (res.failed ? ` ${res.failed} mục lỗi.` : '') +
           (res.icon_captured ? ' Đã lấy icon từ file KMZ làm biểu tượng cho lớp này.' : ''));
   } catch (err) {

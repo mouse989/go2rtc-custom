@@ -304,6 +304,15 @@ var tabExtraPaths = map[string][]string{
 	// snapping preview, same proxy TabDashboard/TabDashboard2/
 	// TabDashboard3 already unlock above for their own route-detail map).
 	TabTtiSuggest: {"/api/tti-suggest", "/api/traveltime/routes", "/api/traveltime/route-regions", "/api/vietmap/route"},
+	// /api/thong-ke is this page's own API (internal/traffic/gis_stats_api.go).
+	// /api/gis/data here too (read-only layer+feature list, same path
+	// map.html's own "Dữ liệu GIS" menu reads) — this page needs it to
+	// populate its own "Lọc theo layer GIS" dropdown and draw each zone on
+	// its map, regardless of whether this user also holds the separate
+	// AllowMapGIS flag; internal/gis/api.go's own requireGISViewer accepts
+	// either. Nothing under /api/gis/layers (layer/feature CRUD) is listed
+	// here — this tab is read-only, same as every other GIS viewer.
+	TabThongKe: {"/api/thong-ke", "/api/gis/data"},
 }
 
 func extractToken(r *http.Request) string {

@@ -61,25 +61,39 @@ type kmlPlacemark struct {
 	StyleURL   string       `xml:"styleUrl"`
 	Point      *kmlGeometry `xml:"Point"`
 	LineString *kmlGeometry `xml:"LineString"`
+	Polygon    *kmlPolygon  `xml:"Polygon"`
 }
 
 type kmlGeometry struct {
 	Coordinates string `xml:"coordinates"`
 }
 
+// kmlPolygon covers only the outer boundary — an inner <innerBoundaryIs>
+// "hole" has no equivalent in Feature's own plain-ring representation (same
+// simplification internal/auth's region importer and traffic/ward_boundary
+// already make), so it's silently ignored if present.
+type kmlPolygon struct {
+	OuterBoundaryIs struct {
+		LinearRing kmlGeometry `xml:"LinearRing"`
+	} `xml:"outerBoundaryIs"`
+}
+
 // ImportResult summarizes one completed import.
 type ImportResult struct {
 	PointsCreated   int  `json:"points_created"`
 	SegmentsCreated int  `json:"segments_created"`
+	PolygonsCreated int  `json:"polygons_created"`
 	Failed          int  `json:"failed"`
 	IconCaptured    bool `json:"icon_captured"`
 }
 
 // ImportKML parses raw (a .kml or .kmz file's bytes) and creates one
-// Feature in layerID per Point/LineString Placemark found — pointRadiusM
-// for points, segmentRadiusM for segments. A radius of 0 skips that kind
-// entirely (lets a caller import only the geometry kind they have a
-// sensible radius for, without erroring on the other).
+// Feature in layerID per Point/LineString/Polygon Placemark found —
+// pointRadiusM for points, segmentRadiusM for segments. A radius of 0 skips
+// that kind entirely (lets a caller import only the geometry kind they
+// have a sensible radius for, without erroring on the other). Polygon
+// placemarks are always imported when present — a "vùng" has no radius
+// concept, its own boundary already defines the area.
 //
 // If any Point Placemark's style resolves to an IconStyle whose <Icon>
 // <href> points at a file INSIDE a .kmz archive (never an http(s) URL —
@@ -221,6 +235,22 @@ func importContainer(layerID string, root kmlContainer, archiveFiles map[string]
 					result.Failed++
 				} else {
 					result.SegmentsCreated++
+				}
+
+			case pm.Polygon != nil:
+				pts := parseKMLCoordinates(pm.Polygon.OuterBoundaryIs.LinearRing.Coordinates)
+				if len(pts) < 3 {
+					result.Failed++
+					continue
+				}
+				f := &Feature{
+					LayerID: layerID, Label: strings.TrimSpace(pm.Name), Kind: FeatureKindPolygon,
+					Line: pts,
+				}
+				if err := CreateFeature(f); err != nil {
+					result.Failed++
+				} else {
+					result.PolygonsCreated++
 				}
 			}
 		}

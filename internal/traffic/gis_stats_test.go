@@ -1,0 +1,307 @@
+package traffic
+
+import (
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/AlexxIT/go2rtc/internal/app"
+	"github.com/AlexxIT/go2rtc/internal/gis"
+)
+
+// ensureGisInit initializes internal/gis's own data store exactly once for
+// this whole test binary — same sync.Once + app.ConfigPath-pointed-at-a-
+// temp-dir convention tti_suggest_test.go's own ensureTravelTimeInit
+// already established for calling another package's Init() from a package
+// that isn't it. computeGisStats calls gis.GetLayer/ListFeatures/
+// MatchFeatureInLayer unconditionally, which read gis's own package-level
+// store — never populated without this.
+var gisInitOnce sync.Once
+
+func ensureGisInit(t *testing.T) {
+	t.Helper()
+	gisInitOnce.Do(func() {
+		dir, err := os.MkdirTemp("", "gis-stats-test-")
+		if err != nil {
+			t.Fatalf("mkdir temp dir: %v", err)
+		}
+		prevConfigPath := app.ConfigPath
+		app.ConfigPath = filepath.Join(dir, "go2rtc.yaml")
+		gis.Init()
+		app.ConfigPath = prevConfigPath
+	})
+}
+
+// TestComputeGisStatsIncludesZeroDataFeaturesAndAggregatesMatched covers
+// the "Thống kê" page's own request: "mỗi hàng ... kể cả chưa có dữ liệu"
+// — every feature in the chosen layer gets its own row, including one with
+// zero matching scans, and a scan outside every feature's own radius must
+// not be counted toward anything.
+func TestComputeGisStatsIncludesZeroDataFeaturesAndAggregatesMatched(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "28 điểm nguy cơ ùn tắc"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	hot := &gis.Feature{LayerID: layer.ID, Label: "Ngã tư A", Kind: gis.FeatureKindPoint, Lat: 10.80, Lng: 106.70, RadiusM: 150}
+	if err := gis.CreateFeature(hot); err != nil {
+		t.Fatalf("CreateFeature(hot): %v", err)
+	}
+	quiet := &gis.Feature{LayerID: layer.ID, Label: "Ngã tư B (chưa có dữ liệu)", Kind: gis.FeatureKindPoint, Lat: 10.90, Lng: 106.90, RadiusM: 150}
+	if err := gis.CreateFeature(quiet); err != nil {
+		t.Fatalf("CreateFeature(quiet): %v", err)
+	}
+
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	// 3 scans landing inside "hot"'s own 150m radius — 2 congested (TTI
+	// crosses the default threshold), 1 not.
+	for i := 0; i < 2; i++ {
+		seedFlowScan(t, "Quận X", "", base.Add(time.Duration(i)*5*time.Minute),
+			2.0, 8.0, 8.5, 10.80001, 106.70001, 10.80101, 106.70101)
+	}
+	seedFlowScan(t, "Quận X", "", base.Add(2*5*time.Minute),
+		7.5, 8.0, 2.0, 10.80001, 106.70001, 10.80101, 106.70101)
+	// A scan FAR from both features — must not count toward either.
+	seedFlowScan(t, "Quận X", "", base.Add(3*5*time.Minute),
+		2.0, 8.0, 8.5, 20.0, 120.0, 20.01, 120.01)
+
+	report, err := computeGisStats(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatalf("computeGisStats: %v", err)
+	}
+	if report.LayerName != layer.Name {
+		t.Errorf("LayerName = %q, want %q", report.LayerName, layer.Name)
+	}
+	if len(report.Areas) != 2 {
+		t.Fatalf("expected 2 areas (one per feature), got %d: %+v", len(report.Areas), report.Areas)
+	}
+
+	var hotStat, quietStat *GisAreaStat
+	for i := range report.Areas {
+		switch report.Areas[i].FeatureID {
+		case hot.ID:
+			hotStat = &report.Areas[i]
+		case quiet.ID:
+			quietStat = &report.Areas[i]
+		}
+	}
+	if hotStat == nil || quietStat == nil {
+		t.Fatalf("expected both features present, got %+v", report.Areas)
+	}
+
+	if hotStat.ScanCount != 3 {
+		t.Errorf("hot ScanCount = %d, want 3", hotStat.ScanCount)
+	}
+	if hotStat.CongestedCount != 2 {
+		t.Errorf("hot CongestedCount = %d, want 2", hotStat.CongestedCount)
+	}
+	if hotStat.LOSLabel == "" {
+		t.Error("hot LOSLabel must not be empty once it has matched scans")
+	}
+	if hotStat.LastSeenAt == "" {
+		t.Error("hot LastSeenAt must be set once it has a congested scan")
+	}
+
+	// "chưa có dữ liệu" — must still appear as its own row, every stat zero.
+	if quietStat.ScanCount != 0 || quietStat.CongestedCount != 0 {
+		t.Errorf("quiet area should have zero scans, got %+v", quietStat)
+	}
+	if quietStat.LOSLabel != "" {
+		t.Errorf("quiet area LOSLabel should be empty (no meaningful LOS with 0 scans), got %q", quietStat.LOSLabel)
+	}
+	if quietStat.LastSeenAt != "" {
+		t.Errorf("quiet area LastSeenAt should be empty, got %q", quietStat.LastSeenAt)
+	}
+	// Geometry passed through even for a zero-data feature, so the page can
+	// draw every zone without a second /api/gis/data round-trip.
+	if quietStat.Lat != quiet.Lat || quietStat.Lng != quiet.Lng {
+		t.Errorf("quiet area geometry = (%v,%v), want (%v,%v)", quietStat.Lat, quietStat.Lng, quiet.Lat, quiet.Lng)
+	}
+}
+
+// TestComputeGisStatsMatchesPolygonFeature covers a "vùng" (polygon)
+// feature in the chosen layer — RadiusM is 0 for this kind, so a scan must
+// still match it via gis.MatchFeatureInLayer's point-in-polygon branch,
+// not get silently skipped the way the old "RadiusM <= 0 → continue" gate
+// would have skipped it before polygon support existed.
+func TestComputeGisStatsMatchesPolygonFeature(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "Vùng cấm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	ring := [][2]float64{{106.70, 10.80}, {106.71, 10.80}, {106.71, 10.81}, {106.70, 10.81}}
+	poly := &gis.Feature{LayerID: layer.ID, Label: "Khu vực A", Kind: gis.FeatureKindPolygon, Line: ring}
+	if err := gis.CreateFeature(poly); err != nil {
+		t.Fatalf("CreateFeature(poly): %v", err)
+	}
+
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	seedFlowScan(t, "Quận X", "", base,
+		7.5, 8.0, 2.0, 10.805, 106.705, 10.806, 106.706)
+
+	report, err := computeGisStats(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatalf("computeGisStats: %v", err)
+	}
+	if len(report.Areas) != 1 {
+		t.Fatalf("expected 1 area, got %d: %+v", len(report.Areas), report.Areas)
+	}
+	area := report.Areas[0]
+	if area.Kind != "polygon" {
+		t.Errorf("Kind = %q, want %q", area.Kind, "polygon")
+	}
+	if area.RadiusM != 0 {
+		t.Errorf("RadiusM = %v, want 0 for a polygon feature", area.RadiusM)
+	}
+	if area.ScanCount != 1 {
+		t.Errorf("ScanCount = %d, want 1 — the scan inside the polygon must be matched", area.ScanCount)
+	}
+	if len(area.Line) != len(ring) {
+		t.Errorf("Line length = %d, want %d (passed through unchanged)", len(area.Line), len(ring))
+	}
+}
+
+// TestComputeGisAreaTimelineBucketsBySlotAndByDay covers both of the
+// "Thống kê" page's own click-through charts: the 48-slot time-of-day
+// breakdown (summed across every day in range, each slot's own ByDay
+// drill-down) AND the separate top-level per-calendar-day chart (Days) —
+// see computeGisAreaTimeline's own doc comment.
+func TestComputeGisAreaTimelineBucketsBySlotAndByDay(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "Vùng cấm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	ring := [][2]float64{{106.70, 10.80}, {106.71, 10.80}, {106.71, 10.81}, {106.70, 10.81}}
+	poly := &gis.Feature{LayerID: layer.ID, Label: "Khu vực A", Kind: gis.FeatureKindPolygon, Line: ring}
+	if err := gis.CreateFeature(poly); err != nil {
+		t.Fatalf("CreateFeature(poly): %v", err)
+	}
+
+	// local 08:00 day1 -> slot 16, congested.
+	scan1 := time.Date(2026, 12, 5, 8, 0, 0, 0, vnLocation)
+	// local 11:15 day1 -> slot 22, congested.
+	scan2 := time.Date(2026, 12, 5, 11, 15, 0, 0, vnLocation)
+	// local 08:00 day2 (SAME slot as scan1, different calendar day) -> slot 16, congested.
+	scan3 := time.Date(2026, 12, 6, 8, 0, 0, 0, vnLocation)
+	// local 09:00 day1 -> slot 18, NOT congested (near free-flow speed) — must still count toward ReadingCount/AvgTTI.
+	scan4 := time.Date(2026, 12, 5, 9, 0, 0, 0, vnLocation)
+
+	for _, s := range []time.Time{scan1, scan2, scan3} {
+		seedFlowScan(t, "Quận X", "", s, 2.0, 8.0, 8.5, 10.805, 106.705, 10.806, 106.706)
+	}
+	seedFlowScan(t, "Quận X", "", scan4, 7.5, 8.0, 2.0, 10.805, 106.705, 10.806, 106.706)
+	// Far outside the polygon entirely — must not count toward anything.
+	seedFlowScan(t, "Quận X", "", time.Date(2026, 12, 5, 10, 0, 0, 0, vnLocation),
+		2.0, 8.0, 8.5, 20.0, 120.0, 20.01, 120.01)
+
+	from := scan1.Add(-2 * time.Hour)
+	to := scan3.Add(2 * time.Hour)
+	tl, err := computeGisAreaTimeline(layer.ID, poly.ID, from, to, 0)
+	if err != nil {
+		t.Fatalf("computeGisAreaTimeline: %v", err)
+	}
+	if tl.Label != poly.Label {
+		t.Errorf("Label = %q, want %q", tl.Label, poly.Label)
+	}
+	if len(tl.Slots) != 48 {
+		t.Fatalf("expected 48 slots, got %d", len(tl.Slots))
+	}
+
+	totalCount, totalReadings := 0, 0
+	for _, s := range tl.Slots {
+		totalCount += s.Count
+		totalReadings += s.ReadingCount
+	}
+	if totalCount != 3 {
+		t.Errorf("total slot Count = %d, want 3 (the outside-polygon scan must not count)", totalCount)
+	}
+	if totalReadings != 4 {
+		t.Errorf("total slot ReadingCount = %d, want 4", totalReadings)
+	}
+
+	slot16, slot22, slot18 := tl.Slots[16], tl.Slots[22], tl.Slots[18]
+	if slot16.Count != 2 {
+		t.Errorf("slot16.Count = %d, want 2 (scan1 + scan3, same time-of-day different days)", slot16.Count)
+	}
+	if len(slot16.ByDay) != 2 {
+		t.Fatalf("slot16.ByDay length = %d, want 2, got %+v", len(slot16.ByDay), slot16.ByDay)
+	}
+	if slot16.ByDay[0].Date != "2026-12-05" || slot16.ByDay[0].Count != 1 {
+		t.Errorf("slot16.ByDay[0] = %+v, want date=2026-12-05 count=1", slot16.ByDay[0])
+	}
+	if slot16.ByDay[1].Date != "2026-12-06" || slot16.ByDay[1].Count != 1 {
+		t.Errorf("slot16.ByDay[1] = %+v, want date=2026-12-06 count=1", slot16.ByDay[1])
+	}
+	if slot22.Count != 1 {
+		t.Errorf("slot22.Count = %d, want 1 (scan2)", slot22.Count)
+	}
+	if slot18.Count != 0 || slot18.ReadingCount != 1 {
+		t.Errorf("slot18 = %+v, want Count=0 ReadingCount=1 (scan4, below minTTI)", slot18)
+	}
+	if slot18.AvgTTI <= 0 {
+		t.Error("slot18.AvgTTI should be > 0 even though it's below minTTI — it's a broader average, not gated by Count")
+	}
+
+	if len(tl.Days) != 2 {
+		t.Fatalf("expected 2 days in range, got %d: %+v", len(tl.Days), tl.Days)
+	}
+	day1, day2 := tl.Days[0], tl.Days[1]
+	if day1.Date != "2026-12-05" || day1.Count != 2 || day1.ReadingCount != 3 {
+		t.Errorf("day1 = %+v, want date=2026-12-05 Count=2 ReadingCount=3", day1)
+	}
+	if day2.Date != "2026-12-06" || day2.Count != 1 || day2.ReadingCount != 1 {
+		t.Errorf("day2 = %+v, want date=2026-12-06 Count=1 ReadingCount=1", day2)
+	}
+	if day1.Weekday == "" || day2.Weekday == "" {
+		t.Error("expected non-empty Weekday for every day in range")
+	}
+}
+
+func TestComputeGisAreaTimelineRejectsUnknownFeatureOrLayer(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "L1"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	f := &gis.Feature{LayerID: layer.ID, Label: "F1", Kind: gis.FeatureKindPoint, Lat: 10.8, Lng: 106.7, RadiusM: 100}
+	if err := gis.CreateFeature(f); err != nil {
+		t.Fatalf("CreateFeature: %v", err)
+	}
+	other := &gis.Layer{Name: "L2"}
+	if err := gis.CreateLayer(other); err != nil {
+		t.Fatalf("CreateLayer(other): %v", err)
+	}
+
+	base := time.Now()
+	if _, err := computeGisAreaTimeline("no-such-layer", f.ID, base.Add(-time.Hour), base, 0); err == nil {
+		t.Error("expected an error for an unknown layer id")
+	}
+	if _, err := computeGisAreaTimeline(layer.ID, "no-such-feature", base.Add(-time.Hour), base, 0); err == nil {
+		t.Error("expected an error for an unknown feature id")
+	}
+	if _, err := computeGisAreaTimeline(other.ID, f.ID, base.Add(-time.Hour), base, 0); err == nil {
+		t.Error("expected an error when featureID doesn't belong to layerID")
+	}
+}
+
+func TestComputeGisStatsRejectsUnknownLayer(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	base := time.Now()
+	if _, err := computeGisStats("no-such-layer", base.Add(-time.Hour), base, 0); err == nil {
+		t.Error("expected an error for an unknown layer id, got nil")
+	}
+}

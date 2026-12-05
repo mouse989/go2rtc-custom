@@ -68,10 +68,26 @@ const (
 	// tab existed (see internal/traveltime/api.go's
 	// requireAdminOrTtiSuggest).
 	TabTtiSuggest = "tti_suggest"
+	// TabThongKe gates /thong-ke.html — "Thống kê": the same flow-capture
+	// congestion stats tti_suggest.go computes, but grouped by a FIXED set
+	// of admin-defined internal/gis Feature zones (e.g. "28 điểm nguy cơ ùn
+	// tắc giao thông") instead of auto-discovered name/grid clusters — see
+	// internal/traffic/gis_stats.go. Its own grant, independent of
+	// TabTtiSuggest (a holder of one doesn't automatically get the other):
+	// this page is read-only reporting on already-known zones, with no
+	// "draw a new route" capability, so there's no reason to tie it to the
+	// same permission as that page's route-drawing tool. Also independent
+	// of AllowMapGIS (map.html's own "Dữ liệu GIS" layer-editing/viewing
+	// permission) — a TabThongKe holder only ever needs to READ the
+	// layer/feature list to populate this page's own filter dropdown and
+	// draw its own map, never to edit layers, so internal/gis/api.go's
+	// requireGISViewer accepts EITHER permission for its own read-only
+	// GET /api/gis/data, rather than requiring both.
+	TabThongKe = "thong_ke"
 )
 
 // allAdminTabs is the full tab list automatically given to admins.
-var allAdminTabs = []string{TabCameras, TabMap, TabMonitor, TabDashboard, TabDashboard2, TabDashboard3, TabLog, TabConfig, TabAPIDocs, TabCounting, TabIncidents, TabTrafficInsight, TabFlowCapture, TabHeatmapReplay, TabTtiSuggest}
+var allAdminTabs = []string{TabCameras, TabMap, TabMonitor, TabDashboard, TabDashboard2, TabDashboard3, TabLog, TabConfig, TabAPIDocs, TabCounting, TabIncidents, TabTrafficInsight, TabFlowCapture, TabHeatmapReplay, TabTtiSuggest, TabThongKe}
 
 // User represents an application user
 type User struct {

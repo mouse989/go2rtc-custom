@@ -1,0 +1,746 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Thống kê – UTMC Platform</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="https://unpkg.com/@vietmap/vietmap-gl-js@6.0.1/dist/vietmap-gl.css">
+<style>
+.tk-section {
+  background:var(--surface); border:1px solid var(--border);
+  border-radius:var(--radius-lg); padding:1.25rem 1.4rem; margin-bottom:1rem;
+}
+.tk-section h3 {
+  font-size:.85rem; font-weight:700; text-transform:uppercase;
+  letter-spacing:.06em; color:var(--text-muted); margin:0 0 1rem;
+}
+.tk-row { display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; font-size:.82rem; margin-bottom:.5rem; }
+.tk-row label { font-size:.78rem; color:var(--text-muted); white-space:nowrap; }
+.tk-row select, .tk-row input[type=date] {
+  background:var(--surface2); border:1px solid var(--border); color:var(--text);
+  border-radius:6px; padding:.35rem .6rem; font-size:.8rem; font-family:inherit;
+}
+.tk-hint { font-size:.73rem; color:var(--text-muted); margin:0 0 .6rem; line-height:1.5; }
+.tk-table { font-size:.8rem; width:100%; }
+.tk-table th { text-align:left; color:var(--text-muted); font-weight:600; font-size:.73rem; text-transform:uppercase; letter-spacing:.04em; padding:.5rem .6rem; border-bottom:1px solid var(--border); }
+.tk-table th.tk-sortable { cursor:pointer; user-select:none; }
+.tk-table th.tk-sortable:hover { color:var(--text); }
+.tk-sort-arrow { display:inline-block; opacity:.35; font-size:.9em; }
+.tk-sort-arrow.tk-sort-active { opacity:1; }
+.tk-table td { padding:.5rem .6rem; border-bottom:1px solid var(--border); vertical-align:middle; }
+.tk-table tr:last-child td { border-bottom:none; }
+.tk-area-row { cursor:pointer; }
+.tk-area-row:hover td { background:var(--surface2); }
+.tk-badge { display:inline-block; padding:.1rem .45rem; border-radius:4px; font-size:.7rem; font-weight:700; color:#fff; }
+.tk-empty { color:var(--text-muted); font-size:.82rem; text-align:center; padding:1.5rem 0; }
+#tkMap { height:60vh; min-height:420px; border-radius:10px; overflow:hidden; background:var(--surface2); }
+.tk-legend { display:flex; gap:.7rem; flex-wrap:wrap; font-size:.74rem; color:var(--text-muted); margin-top:.5rem; }
+.tk-legend span.sw { display:inline-block; width:.7rem; height:.7rem; border-radius:3px; margin-right:.25rem; vertical-align:middle; }
+</style>
+</head>
+<body>
+
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-logo">
+    <img src="logo.png" alt="UTMC">
+    <span><b>Platform</b></span>
+  </div>
+  <nav class="sidebar-nav">
+    <a href="/map.html" class="nav-item" data-tab-require="map" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12 1.586l-4 4v12.828l4-4V1.586zM3.707 3.293A1 1 0 002 4v10a1 1 0 00.293.707L6 18.414V5.586L3.707 3.293zM17.707 4.293L14 .586v12.828l2.293 2.293A1 1 0 0018 15V5a1 1 0 00-.293-.707z" clip-rule="evenodd"/></svg>
+      Map
+    </a>
+    <a href="/" class="nav-item" data-tab-require="cameras" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 4a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 8a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H4a1 1 0 01-1-1v-4zm8-8a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V4zm0 8a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z"/></svg>
+      Cameras
+    </a>
+    <a href="/dashboard.html" class="nav-item" data-tab-require="dashboard" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zm6-4a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-3a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+      Dashboard
+    </a>
+    <a href="/dashboard2.html" class="nav-item" data-tab-require="dashboard2" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zm6-4a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-3a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+      Dashboard 02
+    </a>
+    <a href="/dashboard3.html" class="nav-item" data-tab-require="dashboard3" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zm6-4a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-3a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+      Dashboard 03
+    </a>
+    <a href="/counting.html" class="nav-item" data-tab-require="counting" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 000 2v8a2 2 0 002 2h2.586l-1.293 1.293a1 1 0 101.414 1.414L10 15.414l2.293 2.293a1 1 0 001.414-1.414L12.414 15H15a2 2 0 002-2V5a1 1 0 100-2H3zm11 4a1 1 0 10-2 0v4a1 1 0 102 0V7zm-3 1a1 1 0 10-2 0v3a1 1 0 102 0V8zM8 9a1 1 0 00-2 0v2a1 1 0 102 0V9z" clip-rule="evenodd"></path></svg>
+      Counting
+    </a>
+    <a href="/annotate.html" class="nav-item" data-tab-require="counting" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm3 2h6v4H7V5zm8 8v2h1v-2h-1zm-2-2H7v4h6v-4zm2 0h1V9h-1v2zm1-4V5h-1v2h1zM5 5v2H4V5h1zm-1 4h1v2H4V9zm1 4H4v2h1v-2z" clip-rule="evenodd"/></svg>
+      Annotate
+    </a>
+    <a href="/monitor.html" class="nav-item" data-tab-require="monitor" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 000 2v8a2 2 0 002 2h2.586l-1.293 1.293a1 1 0 101.414 1.414L10 15.414l2.293 2.293a1 1 0 001.414-1.414L12.414 15H15a2 2 0 002-2V5a1 1 0 100-2H3zm11.707 4.707a1 1 0 00-1.414-1.414L10 9.586 8.707 8.293a1 1 0 00-1.414 0l-2 2a1 1 0 101.414 1.414L8 10.414l1.293 1.293a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+      Monitor
+    </a>
+    <a href="/log.html" class="nav-item" data-tab-require="log" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 4a1 1 0 000 2h14a1 1 0 100-2H3zm0 4a1 1 0 000 2h14a1 1 0 100-2H3zm0 4a1 1 0 000 2h10a1 1 0 100-2H3z" clip-rule="evenodd"/></svg>
+      Logs
+    </a>
+    <a href="/config.html" class="nav-item" data-tab-require="config" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd"/></svg>
+      Config
+    </a>
+    <a href="/api-docs.html" class="nav-item" data-tab-require="api_docs" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12.316 3.051a1 1 0 01.633 1.265l-4 12a1 1 0 11-1.898-.632l4-12a1 1 0 011.265-.633zM5.707 6.293a1 1 0 010 1.414L3.414 10l2.293 2.293a1 1 0 11-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0zm8.586 0a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 11-1.414-1.414L16.586 10l-2.293-2.293a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+      API Docs
+    </a>
+    <a href="/incidents.html" class="nav-item" data-tab-require="incidents" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l6.516 11.598c.75 1.334-.213 2.986-1.742 2.986H3.483c-1.53 0-2.493-1.652-1.743-2.986L8.257 3.1zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
+      Sự cố GT
+    </a>
+    <a href="/trafficinsight.html" class="nav-item" data-tab-require="trafficinsight" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12.577 4.878a.75.75 0 01.919-.53l4.78 1.281a.75.75 0 01.531.919l-1.281 4.78a.75.75 0 11-1.449-.387l.81-3.022a19.407 19.407 0 00-5.594 5.203.75.75 0 01-1.139.093L7 10.06l-4.72 4.72a.75.75 0 01-1.06-1.061l5.25-5.25a.75.75 0 011.06 0l3.074 3.073a20.923 20.923 0 015.545-4.931l-3.042-.815a.75.75 0 01-.53-.919z" clip-rule="evenodd"/></svg>
+      Tổng quan giao thông
+    </a>
+    <a href="/flowcapture.html" class="nav-item" data-tab-require="flowcapture" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M11.983 1.907a.75.75 0 00-1.292-.657l-8.5 9.5A.75.75 0 002.75 12h6.572l-1.305 6.093a.75.75 0 001.292.657l8.5-9.5A.75.75 0 0017.25 8h-6.572l1.305-6.093z" clip-rule="evenodd"/></svg>
+      Flow Capture
+    </a>
+    <a href="/heatmap-replay.html" class="nav-item" data-tab-require="heatmap_replay" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM10.75 6a.75.75 0 00-1.5 0v4c0 .284.152.546.398.687l3 1.732a.75.75 0 00.75-1.299L10.75 9.567V6z" clip-rule="evenodd"/></svg>
+      Xem lại Heatmap
+    </a>
+    <a href="/tti-suggest.html" class="nav-item" data-tab-require="tti_suggest" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.69 18.933l.003.001c.106.059.212.085.312.085a.743.743 0 00.312-.085l.003-.001.006-.003.018-.01a6.788 6.788 0 00.397-.248c.24-.157.579-.396.975-.726.792-.66 1.819-1.636 2.845-2.853C16.447 12.6 18 9.95 18 7A6 6 0 006 7c0 2.95 1.553 5.6 3.44 7.993a19.646 19.646 0 002.846 2.853 11.65 11.65 0 00.976.726 6.967 6.967 0 00.407.258zM10 9a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
+      Gợi ý tuyến TTI
+    </a>
+    <a href="/thong-ke.html" class="nav-item active" data-tab-require="thong_ke" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z"/><path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z"/></svg>
+      Thống kê
+    </a>
+    <a href="/subadmin.html" class="nav-item" data-tab-require="subadmin" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.661 2.237a2 2 0 01.678 0 11.947 11.947 0 007.078 2.749.5.5 0 01.479.425c.069.52.104 1.05.104 1.59 0 5.162-3.26 9.563-7.834 11.256a.48.48 0 01-.332 0C5.26 16.564 2 12.163 2 7c0-.538.035-1.069.104-1.589a.5.5 0 01.48-.425 11.947 11.947 0 007.077-2.75z" clip-rule="evenodd"/></svg>
+      Sub Admin
+    </a>
+    <a href="/admin.html" class="nav-item admin-only">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zm8 0a3 3 0 11-6 0 3 3 0 016 0zm-4.07 11c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"/></svg>
+      Admin Config
+    </a>
+  </nav>
+  <div class="sidebar-footer">
+    <div class="user-info">
+      <div class="avatar" id="avatar">?</div>
+      <div class="user-meta">
+        <div class="user-name" id="userName">—</div>
+        <div class="user-role" id="userRole">—</div>
+      </div>
+    </div>
+    <button class="btn-logout" id="btnLogout" title="Sign out">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 00-1 1v12a1 1 0 102 0V4a1 1 0 00-1-1zm10.293 9.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3a1 1 0 10-1.414 1.414L14.586 9H7a1 1 0 100 2h7.586l-1.293 1.293z" clip-rule="evenodd"/></svg>
+    </button>
+  </div>
+</aside>
+
+<main class="main">
+  <header class="topbar">
+    <button class="sidebar-toggle" id="sidebarToggle">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1z" clip-rule="evenodd"/></svg>
+    </button>
+    <h2 class="page-title">Thống kê theo khu vực GIS</h2>
+  </header>
+
+  <div class="content">
+
+    <div class="tk-section">
+      <h3>🔎 Bộ lọc</h3>
+      <p class="tk-hint">
+        Tổng hợp từ dữ liệu Flow Capture (internal/traffic) — giống cơ chế ở trang "Gợi ý tuyến TTI", nhưng thay vì tự phát hiện
+        điểm nóng theo tên/toạ độ, trang này thống kê theo ĐÚNG các khu vực/vùng/tuyến đã khai báo sẵn ở lớp dữ liệu GIS trên trang Map
+        (vd "28 điểm nguy cơ ùn tắc giao thông" — mỗi vùng đã có bán kính vùng đệm riêng). Mỗi khoảng ngày khác nhau có thể cho kết quả
+        khác nhau, nên bắt buộc chọn Từ ngày/Đến ngày (tối đa 62 ngày).
+      </p>
+      <div class="tk-row">
+        <label>Lớp dữ liệu GIS</label>
+        <select id="tkLayer" onchange="loadThongKe()" style="min-width:220px"></select>
+        <label>Từ ngày</label>
+        <input type="date" id="tkFrom">
+        <label>Đến ngày</label>
+        <input type="date" id="tkTo">
+        <label>Mức ùn tối thiểu</label>
+        <select id="tkMinTti">
+          <option value="1.49">≥ C (TTI 1.49)</option>
+          <option value="1.96" selected>≥ D (TTI 1.96)</option>
+          <option value="2.56">≥ E (TTI 2.56)</option>
+          <option value="3.45">≥ F (TTI 3.45)</option>
+        </select>
+        <button class="btn btn-secondary" id="tkRefreshBtn" onclick="loadThongKe()">↻ Làm mới</button>
+      </div>
+      <div id="tkStatus" style="font-size:.78rem;color:var(--text-muted)"></div>
+      <div id="tkDataQuality" style="font-size:.76rem;color:var(--text-muted);margin-top:.3rem"></div>
+    </div>
+
+    <div class="tk-section">
+      <h3>📍 Điểm nóng theo dõi TTI</h3>
+      <div style="overflow-x:auto">
+        <table class="tk-table">
+          <thead>
+            <tr>
+              <th>Tên khu vực</th>
+              <th class="tk-sortable" onclick="tkSortBy('congestedCount')" title="Bấm để sắp xếp">Số lần xuất hiện <span class="tk-sort-arrow" data-key="congestedCount"></span></th>
+              <th class="tk-sortable" onclick="tkSortBy('avgJamFactor')" title="Bấm để sắp xếp">JF trung bình <span class="tk-sort-arrow" data-key="avgJamFactor"></span></th>
+              <th class="tk-sortable" onclick="tkSortBy('avgTti')" title="Bấm để sắp xếp — trung bình trên mọi lượt quét rơi vào vùng này trong khoảng ngày đã lọc">TTI trung bình <span class="tk-sort-arrow" data-key="avgTti"></span></th>
+              <th class="tk-sortable" onclick="tkSortBy('losLabel')" title="Bấm để sắp xếp — phân loại theo TTI trung bình, so với ngưỡng 6 mức LOS (A-F) đang cấu hình ở trang Admin Config">Mức LOS <span class="tk-sort-arrow" data-key="losLabel"></span></th>
+              <th>Lần cuối phát hiện</th>
+            </tr>
+          </thead>
+          <tbody id="tkTableBody"><tr><td colspan="6" class="tk-empty">Chưa có dữ liệu — chọn lớp GIS và nhấn "Làm mới"</td></tr></tbody>
+        </table>
+      </div>
+      <div id="tkPager" style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-top:.5rem;font-size:.78rem;color:var(--text-muted)">
+        <span id="tkPagerInfo"></span>
+        <span style="display:flex;align-items:center;gap:.35rem">
+          <label>Mỗi trang</label>
+          <select id="tkPageSize" onchange="tkPageSizeChange()">
+            <option value="10">10</option>
+            <option value="20" selected>20</option>
+            <option value="50">50</option>
+            <option value="100">100</option>
+          </select>
+          <button class="btn btn-secondary btn-sm" onclick="tkGoToPage(1)" title="Trang đầu">«</button>
+          <button class="btn btn-secondary btn-sm" onclick="tkGoToPageRelative(-1)" title="Trang trước">‹</button>
+          <span id="tkPagerPageLabel" style="min-width:5.5em;text-align:center"></span>
+          <button class="btn btn-secondary btn-sm" onclick="tkGoToPageRelative(1)" title="Trang sau">›</button>
+          <button class="btn btn-secondary btn-sm" onclick="tkGoToPage(Infinity)" title="Trang cuối">»</button>
+        </span>
+      </div>
+    </div>
+
+    <div class="tk-section">
+      <h3>🗺 Bản đồ</h3>
+      <p class="tk-hint">Mỗi vùng được tô màu theo Mức LOS hiện tại (vùng chưa có dữ liệu tô màu xám). Bấm vào 1 vùng để xem chi tiết.</p>
+      <label style="font-size:.78rem;display:inline-flex;align-items:center;gap:.35rem;margin-bottom:.5rem">
+        <input type="checkbox" id="tkShowZones" checked onchange="tkToggleZonesLayer()">
+        Hiện lớp GIS đang lọc dữ liệu trên bản đồ
+      </label>
+      <div id="tkMap"></div>
+      <div class="tk-legend" id="tkLegend"></div>
+    </div>
+
+    <div class="tk-section" id="tkTimelineBox" style="display:none">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;margin-bottom:.4rem">
+        <div style="font-size:.85rem;font-weight:700" id="tkTimelineTitle"></div>
+        <button class="btn btn-secondary btn-sm" onclick="tkCloseTimeline()" title="Đóng chi tiết">✕ Đóng</button>
+      </div>
+      <div style="display:flex;align-items:center;gap:1rem;margin-bottom:.4rem;font-size:.8rem">
+        <label><input type="radio" name="tkTimelineMetric" value="count" checked onchange="tkTimelineMetricChange()"> Số lần ùn</label>
+        <label><input type="radio" name="tkTimelineMetric" value="avgTti" onchange="tkTimelineMetricChange()"> TTI trung bình</label>
+      </div>
+      <div id="tkTimelineStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
+
+      <h3 style="margin-top:0">📊 Chi tiết theo khung giờ</h3>
+      <p class="tk-hint" id="tkTimelineHint"></p>
+      <div style="height:220px"><canvas id="tkTimelineChart"></canvas></div>
+      <div id="tkTimelineDayDetail" style="display:none;margin-top:.7rem;padding-top:.6rem;border-top:1px dashed var(--border);font-size:.8rem"></div>
+
+      <h3 style="margin-top:1.2rem">📅 Chi tiết theo ngày</h3>
+      <p class="tk-hint" id="tkDayChartHint"></p>
+      <div style="height:220px"><canvas id="tkDayChart"></canvas></div>
+    </div>
+
+  </div>
+</main>
+
+<script src="https://unpkg.com/@vietmap/vietmap-gl-js@6.0.1/dist/vietmap-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@turf/turf@6.5.0/turf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="app.js"></script>
+<script>
+// TK_MAX_RANGE_DAYS mirrors internal/traffic/flow_capture_history.go's
+// maxFlowHistoryRangeDays exactly — checked here too so a too-wide range is
+// caught before the request even goes out, but the server enforces the
+// same cap regardless (validateHistoryRange), so this is only ever a
+// faster error, never the actual guarantee.
+const TK_MAX_RANGE_DAYS = 62;
+
+function tkDefaultDates() {
+  const to = new Date();
+  const from = new Date(to.getTime() - 7 * 86400000);
+  const fmt = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  document.getElementById('tkFrom').value = fmt(from);
+  document.getElementById('tkTo').value = fmt(to);
+}
+
+function tkRangeOrNull() {
+  const fromVal = document.getElementById('tkFrom').value;
+  const toVal = document.getElementById('tkTo').value;
+  if (!fromVal || !toVal) { toast('Chọn Từ ngày và Đến ngày', 'error'); return null; }
+  const from = new Date(fromVal + 'T00:00:00');
+  const to = new Date(toVal + 'T23:59:59');
+  if (isNaN(from) || isNaN(to) || to < from) { toast('Khoảng ngày không hợp lệ', 'error'); return null; }
+  if ((to - from) / 86400000 > TK_MAX_RANGE_DAYS) {
+    toast(`Khoảng ngày tối đa ${TK_MAX_RANGE_DAYS} ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu`, 'error');
+    return null;
+  }
+  return { from, to };
+}
+
+// ── Lớp dữ liệu GIS (nguồn bộ lọc, thay cho ranh giới KML upload) ───
+
+let _tkLayers = []; // [{id, name, features:[...]}] from GET /api/gis/data
+
+async function loadTkLayers() {
+  let layers = [];
+  try { layers = await apiFetch('/api/gis/data') || []; } catch (_) { layers = []; }
+  _tkLayers = layers;
+  const sel = document.getElementById('tkLayer');
+  const prev = sel.value;
+  if (!layers.length) {
+    sel.innerHTML = '<option value="">— Chưa có lớp GIS nào —</option>';
+    return;
+  }
+  sel.innerHTML = layers.map(l => `<option value="${escHtml(l.id)}">${escHtml(l.name)} (${(l.features || []).length})</option>`).join('');
+  if (prev && layers.some(l => l.id === prev)) sel.value = prev;
+}
+
+// ── Bảng Điểm nóng theo dõi TTI ──────────────────────────────────────
+
+let _tkAreas = [];
+let _tkSortKey = 'congestedCount';
+let _tkSortDir = 'desc';
+let _tkPage = 1;
+let _tkPageSize = 20;
+
+const TK_LOS_ORDER = { A: 0, B: 1, C: 2, D: 3, E: 4, F: 5 };
+
+// tkLosColor mirrors tti-suggest.html's own ttsLosColor exactly (same 6
+// LOS bands, same fixed palette) — plus a neutral gray for "" (a zone with
+// zero captured readings yet, which must read as "no data", not silently
+// as band A).
+function tkLosColor(label) {
+  if (!label) return '#9ca3af';
+  return { A: '#00E676', B: '#64DD17', C: '#8BC34A', D: '#FFC107', E: '#FF9800', F: '#D50000' }[label] || '#9ca3af';
+}
+
+function tkSortBy(key) {
+  if (_tkSortKey === key) {
+    _tkSortDir = _tkSortDir === 'desc' ? 'asc' : 'desc';
+  } else {
+    _tkSortKey = key;
+    _tkSortDir = 'desc';
+  }
+  _tkPage = 1;
+  renderTkTable();
+}
+
+function tkSortValue(a, key) {
+  if (key === 'losLabel') return TK_LOS_ORDER[a.losLabel] ?? -1;
+  return a[key];
+}
+
+function tkUpdateSortArrows() {
+  document.querySelectorAll('.tk-sort-arrow').forEach(el => {
+    const active = el.dataset.key === _tkSortKey;
+    el.textContent = active ? (_tkSortDir === 'desc' ? '▼' : '▲') : '⇕';
+    el.classList.toggle('tk-sort-active', active);
+  });
+}
+
+function tkPageSizeChange() {
+  _tkPageSize = parseInt(document.getElementById('tkPageSize').value, 10) || 20;
+  _tkPage = 1;
+  renderTkTable();
+}
+
+function tkGoToPage(p) {
+  _tkPage = p; // clamped to [1, totalPages] inside renderTkTable
+  renderTkTable();
+}
+
+function tkGoToPageRelative(delta) {
+  tkGoToPage(_tkPage + delta);
+}
+
+function tkRenderPager(total, totalPages, startIdx, pageCount) {
+  document.getElementById('tkPagerInfo').textContent = total
+    ? `Hiển thị ${(startIdx + 1).toLocaleString('vi-VN')}-${(startIdx + pageCount).toLocaleString('vi-VN')} / ${total.toLocaleString('vi-VN')} khu vực`
+    : '';
+  document.getElementById('tkPagerPageLabel').textContent = total ? `Trang ${_tkPage}/${totalPages}` : '—';
+}
+
+function renderTkTable() {
+  const rows = _tkAreas.slice().sort((a, b) => {
+    const av = tkSortValue(a, _tkSortKey), bv = tkSortValue(b, _tkSortKey);
+    return _tkSortDir === 'desc' ? bv - av : av - bv;
+  });
+  tkUpdateSortArrows();
+
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / _tkPageSize));
+  _tkPage = Math.min(Math.max(1, _tkPage), totalPages);
+  const startIdx = (_tkPage - 1) * _tkPageSize;
+  const pageRows = rows.slice(startIdx, startIdx + _tkPageSize);
+  tkRenderPager(total, totalPages, startIdx, pageRows.length);
+
+  const tbody = document.getElementById('tkTableBody');
+  if (!pageRows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="tk-empty">${total ? 'Trang này không có dữ liệu' : 'Lớp GIS này chưa có khu vực nào'}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = pageRows.map(a => {
+    const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
+    return `<tr data-id="${escHtml(a.featureId)}" class="tk-area-row" title="Bấm để xem vị trí trên bản đồ">
+      <td><strong>${escHtml(a.label || '(chưa đặt tên)')}</strong></td>
+      <td>${a.congestedCount} lần</td>
+      <td style="color:var(--text-muted)">${a.avgJamFactor.toFixed(1)}</td>
+      <td style="color:var(--text-muted)">${a.avgTti.toFixed(2)}</td>
+      <td><span class="tk-badge" style="background:${tkLosColor(a.losLabel)}">${escHtml(a.losLabel || '—')}</span></td>
+      <td style="color:var(--text-muted);font-size:.76rem;white-space:nowrap">${lastSeen}</td>
+    </tr>`;
+  }).join('');
+}
+
+document.getElementById('tkTableBody').addEventListener('click', e => {
+  const row = e.target.closest('tr[data-id]');
+  if (row) tkShowAreaOnMap(row.dataset.id);
+});
+
+// ── Tải dữ liệu thống kê ─────────────────────────────────────────────
+
+async function loadThongKe() {
+  const layerId = document.getElementById('tkLayer').value;
+  const statusEl = document.getElementById('tkStatus');
+  const dqEl = document.getElementById('tkDataQuality');
+  tkCloseTimeline(); // a previously-open area's chi tiết may belong to a different layer/range now
+  if (!layerId) { statusEl.textContent = 'Chọn 1 lớp dữ liệu GIS ở trên.'; return; }
+  const range = tkRangeOrNull();
+  if (!range) return;
+
+  statusEl.textContent = 'Đang tải...';
+  dqEl.textContent = '';
+  try {
+    const qs = new URLSearchParams({
+      layerId,
+      from: range.from.toISOString(),
+      to: range.to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+    });
+    const report = await apiFetch('/api/thong-ke/gis-stats?' + qs.toString()) || {};
+    _tkAreas = report.areas || [];
+    statusEl.textContent = `✓ ${_tkAreas.length.toLocaleString('vi-VN')} khu vực trong lớp "${report.layerName || ''}"`;
+    renderTkDataQuality(report.dataQuality);
+    renderTkTable();
+    renderTkZonesLayer();
+    renderTkLegend();
+  } catch (e) {
+    statusEl.textContent = '✗ Lỗi: ' + e.message;
+  }
+}
+
+function renderTkDataQuality(dq) {
+  const el = document.getElementById('tkDataQuality');
+  if (!dq || !dq.scansExamined) {
+    el.textContent = 'Không có lượt quét Flow Capture nào trong khoảng ngày đã chọn.';
+    return;
+  }
+  const pct = Math.round((dq.geometryRate || 0) * 100);
+  const warn = pct < 90 ? ' ⚠' : '';
+  el.textContent = `📊 Dữ liệu trong khoảng đã chọn: ${dq.scansExamined.toLocaleString('vi-VN')} lượt quét đoạn đường` +
+    ` · ${pct}% có đầy đủ hình học (link)${warn}` +
+    (dq.zeroSpeedCount ? ` · ${dq.zeroSpeedCount.toLocaleString('vi-VN')} lượt không có dữ liệu tốc độ (speed=0)` : '');
+}
+
+function renderTkLegend() {
+  const el = document.getElementById('tkLegend');
+  const bands = [['A', 'TTI < 1.18'], ['B', '1.18–1.49'], ['C', '1.49–1.96'], ['D', '1.96–2.56'], ['E', '2.56–3.45'], ['F', '≥ 3.45'], ['', 'Chưa có dữ liệu']];
+  el.innerHTML = bands.map(([label, hint]) =>
+    `<span><span class="sw" style="background:${tkLosColor(label)}"></span>${label || '—'} (${hint})</span>`
+  ).join('');
+}
+
+// ── Bản đồ ───────────────────────────────────────────────────────────
+
+let _tkMap = null, _tkMapLoaded = false;
+let _tkPopup = null;
+
+async function initTkMap() {
+  try {
+    const settings = await apiFetch('/api/settings');
+    const apikey = settings && settings.vietmap_api_key;
+    if (!apikey) {
+      document.getElementById('tkMap').textContent = 'Chưa cấu hình VietMap API Key trong Settings';
+      return;
+    }
+    _tkMap = new vietmapgl.Map({
+      container: 'tkMap',
+      style: `https://maps.vietmap.vn/maps/styles/lm/style.json?apikey=${apikey}`,
+      center: [106.700, 10.776],
+      zoom: 11,
+    });
+    _tkMap.addControl(new vietmapgl.NavigationControl(), 'top-right');
+
+    await new Promise(res => _tkMap.on('load', res));
+    _tkMapLoaded = true;
+
+    _tkMap.addSource('tk-zones', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    _tkMap.addLayer({
+      id: 'tk-zones-fill', type: 'fill', source: 'tk-zones',
+      paint: { 'fill-color': ['get', 'color'], 'fill-opacity': .35 },
+    });
+    _tkMap.addLayer({
+      id: 'tk-zones-outline', type: 'line', source: 'tk-zones',
+      paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-opacity': .9 },
+    });
+    _tkMap.on('click', 'tk-zones-fill', e => {
+      const id = e.features[0].properties.id;
+      if (id) tkShowAreaOnMap(id, e.lngLat);
+    });
+    _tkMap.on('mouseenter', 'tk-zones-fill', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
+    _tkMap.on('mouseleave', 'tk-zones-fill', () => { _tkMap.getCanvas().style.cursor = ''; });
+
+    renderTkZonesLayer();
+  } catch (e) {
+    console.error('[thong-ke] initTkMap failed', e);
+  }
+}
+
+function tkToggleZonesLayer() {
+  if (!_tkMapLoaded) return;
+  const visible = document.getElementById('tkShowZones').checked;
+  for (const id of ['tk-zones-fill', 'tk-zones-outline']) {
+    _tkMap.setLayoutProperty(id, 'visibility', visible ? 'visible' : 'none');
+  }
+}
+
+// tkAreaPolygon computes the circle (point), corridor-buffer (segment), or
+// boundary (polygon — the ring IS the area, no buffer) for one area — same
+// geometry math map.html's own gisFeatureAreaPolygon uses for internal/gis
+// Features, so a zone's shape here always matches what it looks like on
+// the Map page itself.
+function tkAreaPolygon(a) {
+  try {
+    const color = tkLosColor(a.losLabel);
+    if (a.kind === 'polygon' && a.line && a.line.length >= 3) {
+      const ring = a.line.concat([a.line[0]]);
+      const poly = turf.polygon([ring]);
+      poly.properties = { id: a.featureId, color };
+      return poly;
+    }
+    const km = (a.radiusM || 0) / 1000;
+    if (km <= 0) return null;
+    if (a.kind === 'point' && (a.lat || a.lng)) {
+      const poly = turf.circle([a.lng, a.lat], km, { units: 'kilometers', steps: 48 });
+      poly.properties = { id: a.featureId, color };
+      return poly;
+    }
+    if (a.kind === 'segment' && a.line && a.line.length >= 2) {
+      const poly = turf.buffer(turf.lineString(a.line), km, { units: 'kilometers' });
+      if (poly) poly.properties = { id: a.featureId, color };
+      return poly;
+    }
+  } catch (err) { console.warn('[thong-ke] failed to compute area for', a.featureId, err); }
+  return null;
+}
+
+function renderTkZonesLayer() {
+  if (!_tkMapLoaded) return;
+  const features = _tkAreas.map(tkAreaPolygon).filter(Boolean);
+  _tkMap.getSource('tk-zones').setData({ type: 'FeatureCollection', features });
+}
+
+// tkShowAreaOnMap flies to one area's own zone and opens a popup with its
+// stats — called from a table row click (no lngLat — uses the zone's own
+// center/first line point) or a map click on the zone itself (lngLat is
+// where the user actually clicked, for a nicer-feeling popup anchor).
+function tkShowAreaOnMap(featureId, lngLat) {
+  const a = _tkAreas.find(x => x.featureId === featureId);
+  if (!a || !_tkMapLoaded) return;
+
+  const poly = tkAreaPolygon(a);
+  if (poly) {
+    try {
+      const bbox = turf.bbox(poly);
+      _tkMap.fitBounds([[bbox[0], bbox[1]], [bbox[2], bbox[3]]], { padding: 80, maxZoom: 16, duration: 600 });
+    } catch (_) { /* ignore — still show the popup below */ }
+  }
+  document.getElementById('tkMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+
+  const anchor = lngLat || (a.kind === 'point' ? [a.lng, a.lat] : (a.line && a.line[a.kind === 'polygon' ? 0 : Math.floor(a.line.length / 2)]));
+  if (!anchor) return;
+  if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
+  const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
+  const html = `<div style="font-family:sans-serif;line-height:1.6;min-width:160px">
+    <div style="font-size:.85rem;font-weight:700;color:#111">${escHtml(a.label || '(chưa đặt tên)')}</div>
+    <div style="font-size:.8rem;color:#333">Số lần xuất hiện: <strong>${a.congestedCount} lần</strong></div>
+    <div style="font-size:.8rem;color:#333">TTI trung bình: <strong>${a.avgTti.toFixed(2)}</strong></div>
+    <div style="font-size:.8rem;color:#333">Mức LOS: <strong>${escHtml(a.losLabel || '—')}</strong></div>
+    <div style="font-size:.78rem;color:#666">Lần cuối phát hiện: ${lastSeen}</div>
+  </div>`;
+  _tkPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '240px' })
+    .setLngLat(anchor).setHTML(html).addTo(_tkMap);
+
+  tkLoadTimeline(a);
+}
+
+// ── Chi tiết theo khung giờ + theo ngày, cho 1 khu vực đã chọn ──────────
+// "Khi click vào khu vực (trong bảng hoặc trong map) thì sẽ thể hiện chi
+// tiết theo khung giờ (biểu đồ) giống như trang gợi ý theo dõi tti. Và bổ
+// sung 1 biểu đồ thêm chi tiết theo ngày." — mirrors tti-suggest.html's
+// own ttsLoadTimeline/renderTtsTimelineChart/ttsShowTimelineSlotDetail,
+// plus a second, new top-level chart (renderTkDayChart) tti-suggest
+// doesn't have.
+let _tkTimelineChart = null;
+let _tkDayChart = null;
+let _tkCurrentTimeline = null; // last-loaded GisAreaTimeline — re-rendered locally on metric toggle, no re-fetch
+
+function tkTimelineMetric() {
+  const el = document.querySelector('input[name="tkTimelineMetric"]:checked');
+  return el ? el.value : 'count';
+}
+
+function tkTimelineMetricChange() {
+  if (_tkCurrentTimeline) { renderTkTimelineChart(_tkCurrentTimeline); renderTkDayChart(_tkCurrentTimeline); }
+}
+
+function tkCloseTimeline() {
+  document.getElementById('tkTimelineBox').style.display = 'none';
+}
+
+async function tkLoadTimeline(a) {
+  const box = document.getElementById('tkTimelineBox');
+  const statusEl = document.getElementById('tkTimelineStatus');
+  box.style.display = '';
+  document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'}`;
+
+  const layerId = document.getElementById('tkLayer').value;
+  const range = tkRangeOrNull();
+  if (!layerId || !range) { statusEl.textContent = 'Chọn lại lớp GIS và khoảng Từ ngày/Đến ngày hợp lệ ở bộ lọc phía trên.'; return; }
+
+  statusEl.textContent = 'Đang tải...';
+  try {
+    const qs = new URLSearchParams({
+      layerId, featureId: a.featureId,
+      from: range.from.toISOString(), to: range.to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+    });
+    const tl = await apiFetch('/api/thong-ke/gis-area-timeline?' + qs.toString());
+    _tkCurrentTimeline = tl;
+    renderTkTimelineChart(tl);
+    renderTkDayChart(tl);
+    const total = tl.slots.reduce((s, x) => s + x.count, 0);
+    statusEl.textContent = total
+      ? `✓ ${total.toLocaleString('vi-VN')} lần ùn trong khoảng đã chọn`
+      : 'Không có lần nào đạt mức ùn đã chọn trong khoảng này';
+  } catch (e) {
+    statusEl.textContent = '✗ Lỗi: ' + e.message;
+  }
+}
+
+function renderTkTimelineChart(tl) {
+  if (_tkTimelineChart) { _tkTimelineChart.destroy(); _tkTimelineChart = null; }
+  document.getElementById('tkTimelineDayDetail').style.display = 'none';
+
+  const isAvg = tkTimelineMetric() === 'avgTti';
+  document.getElementById('tkTimelineHint').textContent = isAvg
+    ? 'TTI trung bình theo khung giờ 30 phút — tính trên MỌI lượt quét (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.'
+    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.';
+
+  const labels = tl.slots.map(s => s.label.split('-')[0]);
+  const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
+  const grid = 'rgba(128,128,128,.15)';
+  const values = tl.slots.map(s => isAvg ? s.avgTti : s.count);
+  _tkTimelineChart = new Chart(document.getElementById('tkTimelineChart'), {
+    type: 'bar',
+    data: { labels, datasets: [{ data: values, backgroundColor: isAvg ? '#3b82f6' : '#ef4444', borderRadius: 3, maxBarThickness: 14 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      onClick: (evt, elements) => {
+        if (!elements.length) return;
+        tkShowTimelineSlotDetail(tl.slots[elements[0].index]);
+      },
+      onHover: (evt, elements) => { evt.native.target.style.cursor = elements.length ? 'pointer' : ''; },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => tl.slots[items[0].dataIndex].label,
+            label: c => isAvg
+              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.slots[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
+              : `${c.parsed.y} lần`,
+          },
+        },
+      },
+      scales: {
+        x: { ticks: { color: txt, maxRotation: 0, autoSkip: true, maxTicksLimit: 24, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
+      },
+    },
+  });
+}
+
+// tkShowTimelineSlotDetail renders one clicked slot's own per-day
+// breakdown (slot.byDay, already computed server-side), same "ngày - thứ:
+// N lần" list tti-suggest.html's ttsShowTimelineSlotDetail renders.
+function tkShowTimelineSlotDetail(slot) {
+  const el = document.getElementById('tkTimelineDayDetail');
+  el.style.display = '';
+  if (!slot.byDay || !slot.byDay.length) {
+    el.innerHTML = `<strong>${escHtml(slot.label)}</strong> — không có ngày nào đạt mức ùn đã chọn trong khung giờ này.`;
+    return;
+  }
+  const rows = slot.byDay.map(d => {
+    const [y, m, dd] = d.date.split('-');
+    return `<div style="display:flex;justify-content:space-between;gap:1rem;padding:.2rem 0;border-bottom:1px solid var(--border)">
+      <span>${dd}/${m}/${y} - ${escHtml(d.weekday)}</span>
+      <span style="color:var(--text-muted)">${d.count} lần</span>
+    </div>`;
+  }).join('');
+  el.innerHTML = `<strong>${escHtml(slot.label)}</strong> — ${slot.byDay.length} ngày có dữ liệu:
+    <div style="margin-top:.4rem;max-height:220px;overflow-y:auto">${rows}</div>`;
+}
+
+// renderTkDayChart — the NEW chart this request adds beyond tti-suggest's
+// own timeline: one bar per CALENDAR day across the whole chosen range
+// (tl.days, already zero-filled server-side for days with no matching
+// scan at all), instead of a time-of-day breakdown.
+function renderTkDayChart(tl) {
+  if (_tkDayChart) { _tkDayChart.destroy(); _tkDayChart = null; }
+
+  const isAvg = tkTimelineMetric() === 'avgTti';
+  document.getElementById('tkDayChartHint').textContent = isAvg
+    ? 'TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI lượt quét trong ngày đó.'
+    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn.';
+
+  const labels = tl.days.map(d => { const [, m, dd] = d.date.split('-'); return `${dd}/${m}`; });
+  const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
+  const grid = 'rgba(128,128,128,.15)';
+  const values = tl.days.map(d => isAvg ? d.avgTti : d.count);
+  _tkDayChart = new Chart(document.getElementById('tkDayChart'), {
+    type: 'bar',
+    data: { labels, datasets: [{ data: values, backgroundColor: isAvg ? '#3b82f6' : '#ef4444', borderRadius: 3, maxBarThickness: 24 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => { const d = tl.days[items[0].dataIndex]; return `${d.date} - ${d.weekday}`; },
+            label: c => isAvg
+              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
+              : `${c.parsed.y} lần`,
+          },
+        },
+      },
+      scales: {
+        x: { ticks: { color: txt, maxRotation: 60, minRotation: 0, autoSkip: true, maxTicksLimit: 31, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
+      },
+    },
+  });
+}
+
+(async () => {
+  await initApp('thong_ke');
+  tkDefaultDates();
+  await Promise.all([initTkMap(), loadTkLayers()]);
+  if (document.getElementById('tkLayer').value) await loadThongKe();
+})();
+</script>
+</body>
+</html>
