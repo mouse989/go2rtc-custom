@@ -794,18 +794,75 @@ function tkRoutePath(r) {
   return pts.map(([lat, lng]) => [lng, lat]);
 }
 
-function renderTkRoutesLayer() {
-  if (!_tkMapLoaded) return;
+// Real road geometry per route, from VietMap routing through the route's
+// own points (same /api/vietmap/route proxy admin.html's overview map
+// uses) — a route's stored points are only every ~300 m, so joining them
+// with straight lines cuts across blocks instead of following the road.
+// Keyed by the route's points, so editing a route refetches it.
+// Value: [[lng,lat],...] | 'error' (falls back to the straight line).
+const _tkRouteGeomCache = {};
+let _tkRoutesRenderGen = 0;
+
+function tkRouteGeomKey(r) { return `${r.origin}|${r.waypoints || ''}|${r.destination}`; }
+
+async function tkFetchRouteGeom(r) {
+  const params = new URLSearchParams();
+  params.append('point', r.origin);
+  if (r.waypoints) r.waypoints.split('|').filter(Boolean).forEach(wp => params.append('point', wp));
+  params.append('point', r.destination);
+  params.set('vehicle', 'car');
+  const data = await apiFetch('/api/vietmap/route?' + params.toString());
+  const path = data && data.paths && data.paths[0];
+  const coords = path && (path.points?.coordinates ?? path.points);
+  if (!Array.isArray(coords) || coords.length < 2) throw new Error('no route geometry');
+  return coords;
+}
+
+function tkRouteCoords(r) {
+  const g = _tkRouteGeomCache[tkRouteGeomKey(r)];
+  return Array.isArray(g) ? g : tkRoutePath(r);
+}
+
+function tkSetRoutesData() {
   const features = [];
   if (tkIsRouting()) {
     _tkAreas.forEach(a => (a.routes || []).forEach(r => {
-      const coords = tkRoutePath(r);
+      const coords = tkRouteCoords(r);
       if (coords.length < 2) return;
       features.push({ type: 'Feature', properties: { routeId: r.routeId, featureId: a.featureId, color: tkLosColor(r.losLabel) },
         geometry: { type: 'LineString', coordinates: coords } });
     }));
   }
   _tkMap.getSource('tk-routes').setData({ type: 'FeatureCollection', features });
+}
+
+// renderTkRoutesLayer draws immediately (cached road geometry, straight
+// lines for the rest), then fetches the missing geometries 4 at a time
+// and redraws as they arrive. A newer render (reload, source switch)
+// abandons an older one's pending redraws.
+async function renderTkRoutesLayer() {
+  if (!_tkMapLoaded) return;
+  const gen = ++_tkRoutesRenderGen;
+  tkSetRoutesData();
+  if (!tkIsRouting()) return;
+
+  const pending = [];
+  const seen = new Set();
+  _tkAreas.forEach(a => (a.routes || []).forEach(r => {
+    const key = tkRouteGeomKey(r);
+    if (!(key in _tkRouteGeomCache) && !seen.has(key)) { seen.add(key); pending.push(r); }
+  }));
+  let next = 0, lastDraw = 0;
+  const worker = async () => {
+    while (next < pending.length && gen === _tkRoutesRenderGen) {
+      const r = pending[next++];
+      try { _tkRouteGeomCache[tkRouteGeomKey(r)] = await tkFetchRouteGeom(r); }
+      catch (_) { _tkRouteGeomCache[tkRouteGeomKey(r)] = 'error'; }
+      if (gen === _tkRoutesRenderGen && Date.now() - lastDraw > 400) { lastDraw = Date.now(); tkSetRoutesData(); }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
+  if (gen === _tkRoutesRenderGen) tkSetRoutesData();
 }
 
 // ── Điểm nóng NGOÀI danh sách GIS ────────────────────────────────────
