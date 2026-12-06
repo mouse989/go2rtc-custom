@@ -305,3 +305,74 @@ func TestComputeGisStatsRejectsUnknownLayer(t *testing.T) {
 		t.Error("expected an error for an unknown layer id, got nil")
 	}
 }
+
+// TestComputeGisOutsideHotspotsExcludesMatchedScansAndFindsTheRest covers
+// "những điểm không nằm trong bộ lọc GIS, sẽ được thống kê thành từng
+// nhóm ... tương tự trang Gợi ý tuyến cần theo dõi TTI" — scans that DO
+// fall inside the layer's own feature zone must never surface here (they
+// already have their own row via computeGisStats), while scans elsewhere
+// group up exactly like computeHotspots would on its own.
+func TestComputeGisOutsideHotspotsExcludesMatchedScansAndFindsTheRest(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+	ensureTravelTimeInit(t)
+
+	layer := &gis.Layer{Name: "28 điểm nguy cơ ùn tắc"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	zone := &gis.Feature{LayerID: layer.ID, Label: "Ngã tư A", Kind: gis.FeatureKindPoint, Lat: 10.80, Lng: 106.70, RadiusM: 150}
+	if err := gis.CreateFeature(zone); err != nil {
+		t.Fatalf("CreateFeature(zone): %v", err)
+	}
+
+	base := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	// Inside the GIS zone — congested, must be EXCLUDED from the outside list.
+	for i := 0; i < 5; i++ {
+		seedFlowScan(t, "Quận X", "Đường Trong Vùng", base.Add(time.Duration(i)*5*time.Minute),
+			2.0, 8.0, 8.5, 10.80001, 106.70001, 10.80101, 106.70101)
+	}
+	// Far outside the zone — a different, named road, congested — must
+	// appear in the outside list, grouped like a normal tti-suggest hotspot.
+	for i := 0; i < 4; i++ {
+		seedFlowScan(t, "Quận X", "Đường Ngoài Vùng", base.Add(time.Duration(i)*5*time.Minute),
+			2.0, 8.0, 8.5, 10.90, 106.90, 10.901, 106.901)
+	}
+
+	report, err := computeGisOutsideHotspots(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0, 0, 0, 0, 0)
+	if err != nil {
+		t.Fatalf("computeGisOutsideHotspots: %v", err)
+	}
+	if len(report.Hotspots) != 1 {
+		t.Fatalf("expected exactly 1 outside hotspot, got %d: %+v", len(report.Hotspots), report.Hotspots)
+	}
+	h := report.Hotspots[0]
+	if h.Description != "Đường Ngoài Vùng" {
+		t.Errorf("Description = %q, want %q", h.Description, "Đường Ngoài Vùng")
+	}
+	if h.ScanCount != 4 {
+		t.Errorf("ScanCount = %d, want 4 (only the outside-zone scans)", h.ScanCount)
+	}
+
+	// Sanity check: the SAME window's computeGisStats must show the inside
+	// scans counted on the zone's own row — confirming the two lists are
+	// disjoint, not that the outside query simply saw no data at all.
+	stats, err := computeGisStats(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatalf("computeGisStats: %v", err)
+	}
+	if len(stats.Areas) != 1 || stats.Areas[0].ScanCount != 5 {
+		t.Fatalf("expected the zone's own row to show ScanCount=5, got %+v", stats.Areas)
+	}
+}
+
+func TestComputeGisOutsideHotspotsRejectsUnknownLayer(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+	ensureTravelTimeInit(t)
+
+	base := time.Now()
+	if _, err := computeGisOutsideHotspots("no-such-layer", base.Add(-time.Hour), base, 0, 0, 0, 0, 0); err == nil {
+		t.Error("expected an error for an unknown layer id, got nil")
+	}
+}

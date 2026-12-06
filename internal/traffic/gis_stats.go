@@ -170,6 +170,34 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 	return report, nil
 }
 
+// ── Điểm nóng NGOÀI danh sách GIS đã lọc ────────────────────────────────
+// "tích chọn những điểm không nằm trong bộ lọc GIS, sẽ được thống kê
+// thành từng nhóm có bán kính gộp chọn được, tương tự trang Gợi ý tuyến
+// cần theo dõi TTI" — reuses tti_suggest.go's own hotspot-discovery
+// algorithm VERBATIM (computeHotspotsFiltered: same per-row grouping,
+// mergeNearbyGroups, ranking, geometry enrichment — every
+// HotspotSuggestion field computeHotspots itself would produce), with
+// one addition: a row whose own first_lat/first_lng already matches some
+// feature in layerID (gis.MatchFeatureInLayer — the EXACT same test
+// computeGisStats above uses to build that feature's own row) is excluded
+// up front, so this list and computeGisStats' Areas list are always
+// disjoint — no scan is ever double-counted between "trong danh sách GIS"
+// and "ngoài danh sách GIS".
+//
+// Deliberately NOT restricted to wardIDs — the admin boundary filter is
+// www/tti-suggest.html's own concept; this page filters by GIS layer
+// instead, so wardIDs is always passed as nil here.
+func computeGisOutsideHotspots(layerID string, from, to time.Time, minTTI float64, minScans, minCongestedCount int, gridRadiusM float64, limit int) (*HotspotReport, error) {
+	if _, ok := gis.GetLayer(layerID); !ok {
+		return nil, fmt.Errorf("gis layer not found: %s", layerID)
+	}
+	exclude := func(lat, lng float64) bool {
+		_, _, matched := gis.MatchFeatureInLayer(layerID, lat, lng)
+		return matched
+	}
+	return computeHotspotsFiltered(from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit, nil, exclude)
+}
+
 // ── Chi tiết theo khung giờ + theo ngày, cho 1 khu vực đã chọn ──────────
 // "Khi click vào khu vực (trong bảng hoặc trong map) thì sẽ thể hiện chi
 // tiết theo khung giờ (biểu đồ) giống như trang gợi ý theo dõi tti. Và bổ
