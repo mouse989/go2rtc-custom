@@ -245,9 +245,10 @@
               <th>TTI trung bình</th>
               <th>Mức LOS</th>
               <th>Lần cuối phát hiện</th>
+              <th></th>
             </tr>
           </thead>
-          <tbody id="tkOutsideTableBody"><tr><td colspan="6" class="tk-empty">Chưa có dữ liệu</td></tr></tbody>
+          <tbody id="tkOutsideTableBody"><tr><td colspan="7" class="tk-empty">Chưa có dữ liệu</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -862,9 +863,10 @@ async function loadThongKeOutside() {
 function renderTkOutsideTable() {
   const tbody = document.getElementById('tkOutsideTableBody');
   if (!_tkOutsideHotspots.length) {
-    tbody.innerHTML = '<tr><td colspan="6" class="tk-empty">Không có điểm nào ngoài danh sách GIS trong khoảng đã chọn</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="7" class="tk-empty">Không có điểm nào ngoài danh sách GIS trong khoảng đã chọn</td></tr>';
     return;
   }
+  const isAdmin = (getUser() || {}).role === 'admin';
   tbody.innerHTML = _tkOutsideHotspots.map(h => {
     const name = h.mergedRoadNames && h.mergedRoadNames.length > 1
       ? h.mergedRoadNames.map(escHtml).join(' + ')
@@ -877,11 +879,21 @@ function renderTkOutsideTable() {
       <td style="color:var(--text-muted)">${h.avgTti.toFixed(2)}</td>
       <td><span class="tk-badge" style="background:${tkLosColor(h.losLabel)}">${escHtml(h.losLabel || '—')}</span></td>
       <td style="color:var(--text-muted);font-size:.76rem;white-space:nowrap">${lastSeen}</td>
+      <td>${isAdmin ? `<button class="btn btn-secondary btn-sm" data-action="gis" data-key="${escHtml(h.key)}" title="Lưu đoạn đường này thành 1 khu vực dạng tuyến trong lớp GIS, để tự sinh tuyến TTI cho nó">➕ Lớp GIS</button>` : ''}</td>
     </tr>`;
   }).join('');
 }
 
 document.getElementById('tkOutsideTableBody').addEventListener('click', e => {
+  const gisBtn = e.target.closest('[data-action="gis"]');
+  if (gisBtn) {
+    const h = _tkOutsideHotspots.find(x => x.key === gisBtn.dataset.key);
+    if (h) {
+      const name = h.mergedRoadNames && h.mergedRoadNames.length > 1 ? h.mergedRoadNames.join(' + ') : (h.description || '');
+      openAddToGisLayerDialog(name, tkOutsideLineCoords(h));
+    }
+    return;
+  }
   const row = e.target.closest('tr[data-key]');
   if (row) tkShowOutsideOnMap(row.dataset.key);
 });

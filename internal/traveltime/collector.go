@@ -95,12 +95,24 @@ func fetchSegment(ctx context.Context, client *http.Client, apiKey, origin, dest
 	return &v, nil
 }
 
+// legConcurrency bounds how many legs of ONE route are fetched at once.
+// Routes generated from GIS geometry carry a waypoint every ~300 m, so a
+// 2 km route is ~7 legs — fetched one after another, a single route's
+// collection time grew with its own length. Legs are independent calls,
+// so they run in parallel (results still assembled in leg order). Total
+// in-flight calls are at most Config.Concurrency × legConcurrency.
+const legConcurrency = 4
+
+// fetchSegmentFn is fetchSegment, swappable in tests.
+var fetchSegmentFn = fetchSegment
+
 // getRouteStats fetches one route's travel-time stats, both the aggregate
 // (RouteStats, unchanged shape/meaning — everything that already consumes
 // this keeps working exactly as before) and, alongside it, every leg's own
 // stats ([]RouteLegStat) — point[i]→point[i+1] of Origin→Waypoints→
 // Destination. A route with no waypoints still returns exactly one leg
-// (Origin→Destination), identical to its own aggregate.
+// (Origin→Destination), identical to its own aggregate. Any failed leg
+// fails the whole route (a partial sum would understate its travel time).
 func getRouteStats(ctx context.Context, client *http.Client, apiKey string, r *Route) (*RouteStats, []RouteLegStat, error) {
 	points := []string{r.Origin}
 	if r.Waypoints != "" {
@@ -112,13 +124,20 @@ func getRouteStats(ctx context.Context, client *http.Client, apiKey string, r *R
 	}
 	points = append(points, r.Destination)
 
+	n := len(points) - 1
+	segs := make([]*vietmapSegResp, n)
+	errs := make([]error, n)
+	runWithConcurrency(n, legConcurrency, func(i int) {
+		segs[i], errs[i] = fetchSegmentFn(ctx, client, apiKey, points[i], points[i+1])
+	})
+
 	stats := &RouteStats{}
-	legs := make([]RouteLegStat, 0, len(points)-1)
-	for i := 0; i < len(points)-1; i++ {
-		seg, err := fetchSegment(ctx, client, apiKey, points[i], points[i+1])
-		if err != nil {
-			return nil, nil, fmt.Errorf("segment %d→%d: %w", i, i+1, err)
+	legs := make([]RouteLegStat, 0, n)
+	for i := 0; i < n; i++ {
+		if errs[i] != nil {
+			return nil, nil, fmt.Errorf("segment %d→%d: %w", i, i+1, errs[i])
 		}
+		seg := segs[i]
 		stats.LengthM += seg.Distance.Value
 		stats.DurationSec += seg.Duration.Value
 		stats.BaseSec += seg.BaseDuration.Value

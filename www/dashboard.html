@@ -727,10 +727,75 @@ function posTip(e) {
   _tipEl.style.left = x+'px'; _tipEl.style.top = y+'px';
 }
 
+// ── Lọc tuyến theo khu vực GIS ─────────────────────────────────────────────
+// With many auto-generated routes (one per zone per direction) the TTI
+// chart gets long; this narrows it to one GIS layer / zone. Values:
+// "" all · "__none" routes not linked to any zone · "L:<layer>" ·
+// "F:<layer>|<feature>". Needs GIS read access (/api/gis/data) for the
+// zone names — hidden when unavailable or when no route is linked at all.
+let _ttGisLayers = null;
+let _ttGisFilter = '';
+try { _ttGisFilter = localStorage.getItem('db_tt_gis_filter') || ''; } catch (_) {}
+
+async function loadTTGisLayers() {
+  if (_ttGisLayers !== null) return;
+  try { _ttGisLayers = await apiFetch('/api/gis/data') || []; } catch (_) { _ttGisLayers = []; }
+}
+
+function ttGisFilterRoutes(routes) {
+  const f = _ttGisFilter;
+  if (!f) return routes;
+  if (f === '__none') return routes.filter(r => !r.gisFeatureId);
+  if (f.startsWith('L:')) return routes.filter(r => r.gisLayerId === f.slice(2));
+  if (f.startsWith('F:')) {
+    const [layerId, featureId] = f.slice(2).split('|');
+    return routes.filter(r => r.gisLayerId === layerId && r.gisFeatureId === featureId);
+  }
+  return routes;
+}
+
+function renderTTGisFilter() {
+  const box = document.getElementById('ttGisFilterBox');
+  const sel = document.getElementById('ttGisFilter');
+  if (!box || !sel) return;
+  const routes = (_data?.travelTime?.routes) || [];
+  const linked = routes.filter(r => r.gisFeatureId);
+  if (!linked.length || !_ttGisLayers || !_ttGisLayers.length) {
+    box.style.display = 'none';
+    if (_ttGisFilter) { _ttGisFilter = ''; }
+    return;
+  }
+  box.style.display = 'inline-flex';
+  const count = pred => routes.filter(pred).length;
+  let html = `<option value="">Tất cả (${routes.length} tuyến)</option>` +
+    `<option value="__none">Chưa gắn khu vực (${count(r => !r.gisFeatureId)})</option>`;
+  _ttGisLayers.forEach(l => {
+    const inLayer = count(r => r.gisLayerId === l.id);
+    if (!inLayer) return;
+    html += `<optgroup label="${escH(l.name)}"><option value="L:${escH(l.id)}">Cả lớp (${inLayer} tuyến)</option>` +
+      (l.features || []).map(f => {
+        const n = count(r => r.gisLayerId === l.id && r.gisFeatureId === f.id);
+        return n ? `<option value="F:${escH(l.id)}|${escH(f.id)}">${escH(f.label || '(chưa đặt tên)')} (${n})</option>` : '';
+      }).join('') + '</optgroup>';
+  });
+  sel.innerHTML = html;
+  if (![...sel.options].some(o => o.value === _ttGisFilter)) _ttGisFilter = '';
+  sel.value = _ttGisFilter;
+}
+
+function onTTGisFilterChange() {
+  _ttGisFilter = document.getElementById('ttGisFilter').value;
+  try { localStorage.setItem('db_tt_gis_filter', _ttGisFilter); } catch (_) {}
+  const tt = (_data || {}).travelTime || {};
+  updateTopRoutes(tt);
+  renderTTIChart(tt.routes || [], primaryTTILogs(tt), _histLogs);
+}
+
 // ── Data loading ──────────────────────────────────────────────────────────
 async function loadDashboard() {
   try {
     _data = await apiFetch('/api/dashboard/summary');
+    if (((_data.travelTime || {}).routes || []).some(r => r.gisFeatureId)) await loadTTGisLayers();
     if (_data.travelTimeIntervalMin > 0) _ttIntervalMin = _data.travelTimeIntervalMin;
     if (applySlotSize()) _forecast = { byRoute: {}, weeks: 0, slotMin: 0 }; // stale grid
     renderDashboard();
@@ -1205,6 +1270,10 @@ function buildSkeleton() {
           <label>Ngày 2:</label>
           <input type="date" id="histDate" value="${yesterday}" max="${todayISO()}">
           <button class="btn btn-sm btn-secondary" onclick="loadComparisonDays()" style="font-size:.74rem">So sánh</button>
+          <span id="ttGisFilterBox" style="display:none;align-items:center;gap:.3rem">
+            <label title="Lọc các tuyến theo khu vực GIS đã gắn (Admin → Config → Travel time). TTI tổng hợp theo khu vực: xem trang Thống kê.">Khu vực GIS:</label>
+            <select id="ttGisFilter" onchange="onTTGisFilterChange()" style="font-size:.74rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:4px;padding:.12rem .3rem;max-width:220px"></select>
+          </span>
           <span id="histStatus" style="font-size:.72rem;color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0"></span>
         </div>
       </h3>
@@ -1397,9 +1466,12 @@ function renderTTIChart(routes, primaryLogs, histLogs) {
   const body  = document.getElementById('ttiChartBody');
   const axis  = document.getElementById('ttiAxis');
   if (!body || !axis) return;
+  renderTTGisFilter();
+  const filtering = !!_ttGisFilter;
+  routes = ttGisFilterRoutes(routes);
 
   if (!routes.length) {
-    body.innerHTML = '<div class="db-empty">Chưa có tuyến đường nào</div>';
+    body.innerHTML = `<div class="db-empty">${filtering ? 'Không có tuyến nào thuộc khu vực GIS đã chọn' : 'Chưa có tuyến đường nào'}</div>`;
     axis.innerHTML = '';
     return;
   }
@@ -1413,7 +1485,9 @@ function renderTTIChart(routes, primaryLogs, histLogs) {
   // 2 (actual data for the whole day, no forecast, labeled with its date).
   const isPrimaryToday = !_primaryDate || _primaryDate === todayISO();
 
-  const isAdmin = (getUser()||{}).role === 'admin';
+  // Drag-to-reorder only on the full list: saving the order of a filtered
+  // subset would move every hidden route after it.
+  const isAdmin = (getUser()||{}).role === 'admin' && !filtering;
 
   body.innerHTML = routes.map(r => {
     const todaySlots = buildSlots(primaryLogs, r.id);
@@ -1561,7 +1635,7 @@ function initTTIDragSort() {
 function updateTopRoutes(tt) {
   const el = document.getElementById('dbTopRoutes');
   if (!el) return;
-  const routes = [...(tt.routes||[])].filter(r => r.latestTTI > 0).sort((a,b) => b.latestTTI - a.latestTTI);
+  const routes = ttGisFilterRoutes([...(tt.routes||[])]).filter(r => r.latestTTI > 0).sort((a,b) => b.latestTTI - a.latestTTI);
   if (!routes.length) { el.innerHTML = '<div class="db-empty">Chưa có dữ liệu</div>'; return; }
   const logs = tt.todayLogs || [];
   el.innerHTML = `<table class="db-table"><thead><tr>

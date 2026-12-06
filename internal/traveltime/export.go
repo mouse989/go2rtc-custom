@@ -11,6 +11,11 @@ type DashRouteStats struct {
 	LatestDelaySec int     `json:"latestDelaySec"`
 	LatestLengthM  int     `json:"latestLengthM"`
 	Timestamp      string  `json:"timestamp,omitempty"`
+	// GIS zone link (see Route) — lets dashboards filter/group routes by zone.
+	Source       string `json:"source,omitempty"`
+	GisLayerID   string `json:"gisLayerId,omitempty"`
+	GisFeatureID string `json:"gisFeatureId,omitempty"`
+	Direction    string `json:"direction,omitempty"`
 }
 
 // TravelTimeSnapshot is the travel time data for the dashboard summary API.
@@ -54,6 +59,7 @@ func LatestSnapshot() TravelTimeSnapshot {
 			Origin:      r.Origin,
 			Destination: r.Destination,
 			Waypoints:   r.Waypoints,
+			Source:      r.Source, GisLayerID: r.GisLayerID, GisFeatureID: r.GisFeatureID, Direction: r.Direction,
 		}
 		if e, ok := latestMap[r.ID]; ok {
 			rs.LatestTTI = e.TTI
