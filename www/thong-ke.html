@@ -298,11 +298,13 @@
       <h3 style="margin-top:0">📊 Chi tiết theo khung giờ</h3>
       <p class="tk-hint" id="tkTimelineHint"></p>
       <div style="height:220px"><canvas id="tkTimelineChart"></canvas></div>
+      <div class="tk-legend" id="tkTimelineLegend"></div>
       <div id="tkTimelineDayDetail" style="display:none;margin-top:.7rem;padding-top:.6rem;border-top:1px dashed var(--border);font-size:.8rem"></div>
 
       <h3 style="margin-top:1.2rem">📅 Chi tiết theo ngày</h3>
       <p class="tk-hint" id="tkDayChartHint"></p>
       <div style="height:220px"><canvas id="tkDayChart"></canvas></div>
+      <div class="tk-legend" id="tkDayLegend"></div>
     </div>
 
   </div>
@@ -429,9 +431,91 @@ const TK_LOS_ORDER = { A: 0, B: 1, C: 2, D: 3, E: 4, F: 5 };
 // LOS bands, same fixed palette) — plus a neutral gray for "" (a zone with
 // zero captured readings yet, which must read as "no data", not silently
 // as band A).
+// _tkLosLevels: the admin-configured LOS table (Admin Config → mức LOS,
+// GET /api/trafficmetrics/config) — the same table the server classifies
+// every TTI with (trafficmetrics.ClassifyLOS), so colors, legend, chart
+// bars and the "Mức ùn tối thiểu" choices here always match it. The
+// defaults below are only used until (or if not) the config loads.
+let _tkLosLevels = [
+  { label: 'A', ttiMin: 1.00, color: '#00E676' }, { label: 'B', ttiMin: 1.18, color: '#64DD17' },
+  { label: 'C', ttiMin: 1.49, color: '#8BC34A' }, { label: 'D', ttiMin: 1.96, color: '#FFC107' },
+  { label: 'E', ttiMin: 2.56, color: '#FF9800' }, { label: 'F', ttiMin: 3.45, color: '#D50000' },
+];
+const TK_NO_DATA_COLOR = '#9ca3af';
+
+async function loadTkLosConfig() {
+  try {
+    const c = await apiFetch('/api/trafficmetrics/config');
+    if (c && Array.isArray(c.losLevels) && c.losLevels.length) {
+      _tkLosLevels = c.losLevels.slice().sort((a, b) => a.ttiMin - b.ttiMin);
+    }
+  } catch (_) { /* keep defaults */ }
+  renderTkMinTtiOptions();
+}
+
+// tkClassifyLOS mirrors trafficmetrics.ClassifyLOS: the highest band whose
+// ttiMin the value reaches (below the first band → the first band).
+function tkClassifyLOS(tti) {
+  let out = _tkLosLevels[0];
+  for (const lv of _tkLosLevels) if (tti >= lv.ttiMin) out = lv;
+  return out;
+}
+
+// tkLosColor: a band's configured color; neutral gray for "" (a zone/route
+// with no readings yet must read as "no data", not as band A).
 function tkLosColor(label) {
-  if (!label) return '#9ca3af';
-  return { A: '#00E676', B: '#64DD17', C: '#8BC34A', D: '#FFC107', E: '#FF9800', F: '#D50000' }[label] || '#9ca3af';
+  if (!label) return TK_NO_DATA_COLOR;
+  const lv = _tkLosLevels.find(l => l.label === label);
+  return lv ? lv.color : TK_NO_DATA_COLOR;
+}
+
+// "Mức ùn tối thiểu" — one choice per configured band above the first,
+// keeping the current choice if its band still exists (default ≥ D).
+function renderTkMinTtiOptions() {
+  const sel = document.getElementById('tkMinTti');
+  const prevLabel = sel.selectedOptions[0] ? sel.selectedOptions[0].dataset.label || sel.selectedOptions[0].textContent.match(/≥ (\S+)/)?.[1] : 'D';
+  const bands = _tkLosLevels.slice(1);
+  sel.innerHTML = bands.map(lv => `<option value="${lv.ttiMin}" data-label="${escHtml(lv.label)}">≥ ${escHtml(lv.label)} (TTI ${lv.ttiMin})</option>`).join('');
+  const keep = bands.find(lv => lv.label === prevLabel) || bands.find(lv => lv.label === 'D') || bands[Math.floor(bands.length / 2)];
+  if (keep) sel.value = String(keep.ttiMin);
+}
+
+// tkLosBarColors colors TTI bars by their own LOS band; a bar with no
+// readings at all is drawn gray (its 0 isn't a real TTI).
+function tkLosBarColors(values, readingCounts) {
+  return values.map((v, i) => readingCounts[i] ? tkClassifyLOS(v).color : TK_NO_DATA_COLOR);
+}
+
+// tkLosLinesPlugin draws each band's lower TTI bound as a dashed line in
+// that band's color (with its label at the right edge) on a TTI chart, so
+// a bar can be read directly against the configured thresholds.
+const tkLosLinesPlugin = {
+  id: 'tkLosLines',
+  afterDatasetsDraw(chart) {
+    const y = chart.scales.y, area = chart.chartArea, ctx = chart.ctx;
+    ctx.save();
+    ctx.font = '600 10px sans-serif';
+    ctx.textAlign = 'right';
+    _tkLosLevels.forEach((lv, i) => {
+      if (i === 0 || lv.ttiMin > y.max || lv.ttiMin < y.min) return;
+      const py = y.getPixelForValue(lv.ttiMin);
+      ctx.strokeStyle = lv.color;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([4, 3]);
+      ctx.beginPath(); ctx.moveTo(area.left, py); ctx.lineTo(area.right, py); ctx.stroke();
+      ctx.fillStyle = lv.color;
+      ctx.fillText(`${lv.label} ≥ ${lv.ttiMin}`, area.right - 2, py - 3);
+    });
+    ctx.restore();
+  },
+};
+
+// tkTtiAxisMax shows the next band boundary above the highest bar too, so
+// "how far from the next level" is visible, not just the bars' own range.
+function tkTtiAxisMax(values) {
+  const max = Math.max(0, ...values);
+  const next = _tkLosLevels.find(lv => lv.ttiMin > max);
+  return next ? next.ttiMin * 1.04 : undefined;
 }
 
 function tkSortBy(key) {
@@ -601,12 +685,19 @@ function renderTkDataQuality(dq) {
     (dq.zeroSpeedCount ? ` · ${dq.zeroSpeedCount.toLocaleString('vi-VN')} lượt không có dữ liệu tốc độ (speed=0)` : '');
 }
 
+// tkLosLegendHtml: one swatch per configured band, with its TTI range.
+function tkLosLegendHtml(withNoData) {
+  const lv = _tkLosLevels;
+  const items = lv.map((l, i) => {
+    const range = i === 0 ? `TTI < ${lv[1] ? lv[1].ttiMin : '—'}` : i === lv.length - 1 ? `≥ ${l.ttiMin}` : `${l.ttiMin}–${lv[i + 1].ttiMin}`;
+    return `<span><span class="sw" style="background:${l.color}"></span>${escHtml(l.label)} (${range})</span>`;
+  });
+  if (withNoData) items.push(`<span><span class="sw" style="background:${TK_NO_DATA_COLOR}"></span>— (Chưa có dữ liệu)</span>`);
+  return items.join('');
+}
+
 function renderTkLegend() {
-  const el = document.getElementById('tkLegend');
-  const bands = [['A', 'TTI < 1.18'], ['B', '1.18–1.49'], ['C', '1.49–1.96'], ['D', '1.96–2.56'], ['E', '2.56–3.45'], ['F', '≥ 3.45'], ['', 'Chưa có dữ liệu']];
-  el.innerHTML = bands.map(([label, hint]) =>
-    `<span><span class="sw" style="background:${tkLosColor(label)}"></span>${label || '—'} (${hint})</span>`
-  ).join('');
+  document.getElementById('tkLegend').innerHTML = tkLosLegendHtml(true);
 }
 
 // ── Bản đồ ───────────────────────────────────────────────────────────
@@ -1189,9 +1280,12 @@ function renderTkTimelineChart(tl) {
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
   const values = tl.slots.map(s => isAvg ? s.avgTti : s.count);
+  const colors = isAvg ? tkLosBarColors(values, tl.slots.map(s => s.readingCount)) : '#ef4444';
+  document.getElementById('tkTimelineLegend').innerHTML = isAvg ? tkLosLegendHtml(true) : '';
   _tkTimelineChart = new Chart(document.getElementById('tkTimelineChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: values, backgroundColor: isAvg ? '#3b82f6' : '#ef4444', borderRadius: 3, maxBarThickness: 14 }] },
+    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderRadius: 3, maxBarThickness: 14 }] },
+    plugins: isAvg ? [tkLosLinesPlugin] : [],
     options: {
       responsive: true, maintainAspectRatio: false,
       onClick: (evt, elements) => {
@@ -1205,14 +1299,16 @@ function renderTkTimelineChart(tl) {
           callbacks: {
             title: items => tl.slots[items[0].dataIndex].label,
             label: c => isAvg
-              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.slots[c.dataIndex].readingCount.toLocaleString('vi-VN')} ${tkReadingWord()})`
+              ? (tl.slots[c.dataIndex].readingCount
+                ? `TTI TB: ${c.parsed.y.toFixed(2)} · LOS ${tkClassifyLOS(c.parsed.y).label} (${tl.slots[c.dataIndex].readingCount.toLocaleString('vi-VN')} ${tkReadingWord()})`
+                : 'Không có dữ liệu')
               : `${c.parsed.y} lần`,
           },
         },
       },
       scales: {
         x: { ticks: { color: txt, maxRotation: 0, autoSkip: true, maxTicksLimit: 24, font: { size: 10 } }, grid: { display: false } },
-        y: { beginAtZero: true, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
+        y: { beginAtZero: true, suggestedMax: isAvg ? tkTtiAxisMax(values) : undefined, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
       },
     },
   });
@@ -1274,9 +1370,12 @@ function renderTkDayChart(tl) {
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
   const values = tl.days.map(d => isAvg ? d.avgTti : d.count);
+  const colors = isAvg ? tkLosBarColors(values, tl.days.map(d => d.readingCount)) : '#ef4444';
+  document.getElementById('tkDayLegend').innerHTML = isAvg ? tkLosLegendHtml(true) : '';
   _tkDayChart = new Chart(document.getElementById('tkDayChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: values, backgroundColor: isAvg ? '#3b82f6' : '#ef4444', borderRadius: 3, maxBarThickness: 24 }] },
+    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderRadius: 3, maxBarThickness: 24 }] },
+    plugins: isAvg ? [tkLosLinesPlugin] : [],
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: {
@@ -1285,14 +1384,16 @@ function renderTkDayChart(tl) {
           callbacks: {
             title: items => tkDayLabel(tl.days[items[0].dataIndex], false),
             label: c => isAvg
-              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} ${tkReadingWord()})`
+              ? (tl.days[c.dataIndex].readingCount
+                ? `TTI TB: ${c.parsed.y.toFixed(2)} · LOS ${tkClassifyLOS(c.parsed.y).label} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} ${tkReadingWord()})`
+                : 'Không có dữ liệu')
               : `${c.parsed.y} lần`,
           },
         },
       },
       scales: {
         x: { ticks: { color: txt, maxRotation: 60, minRotation: 0, autoSkip: true, maxTicksLimit: 31, font: { size: 10 } }, grid: { display: false } },
-        y: { beginAtZero: true, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
+        y: { beginAtZero: true, suggestedMax: isAvg ? tkTtiAxisMax(values) : undefined, ticks: { color: txt, precision: isAvg ? 2 : 0, font: { size: 10 } }, grid: { color: grid } },
       },
     },
   });
@@ -1301,6 +1402,8 @@ function renderTkDayChart(tl) {
 (async () => {
   await initApp('thong_ke');
   tkDefaultDates();
+  await loadTkLosConfig();
+  renderTkLegend();
   renderTkTableHead();
   document.getElementById('tkTableTitle').textContent = '📍 TTI theo khu vực (Routing)';
   document.getElementById('tkOutsideRow').style.display = 'none';
