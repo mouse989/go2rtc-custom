@@ -1148,6 +1148,14 @@ rtsp:
                 quá cao có thể bị API traffic.genfast.vn giới hạn tốc độ, nên tăng dần và theo dõi log.
               </p>
             </div>
+            <div class="form-group" style="margin-bottom:.85rem">
+              <label style="font-size:.8rem">Khoảng cách điểm giữa khi tự sinh tuyến từ GIS (m)</label>
+              <input type="number" id="tt-autogen-spacing" class="input" min="50" max="5000" step="50" value="300">
+              <p style="font-size:.72rem;color:var(--text-muted);margin:.3rem 0 0">
+                Mặc định cho nút "🤖 Sinh tuyến từ GIS": cứ mỗi khoảng này dọc đường vẽ GIS đặt 1 điểm giữa — mỗi chặng giữa 2 điểm
+                là 1 lần gọi API và có TTI riêng. Càng nhỏ thì TTI theo chặng càng chi tiết nhưng càng nhiều lần gọi API.
+              </p>
+            </div>
             <div style="font-size:.77rem;color:var(--text-muted);background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.5rem .7rem;margin-bottom:.75rem">
               API key dùng chung từ <a href="/admin.html" onclick="showTab('settings')" style="color:var(--accent)">Settings → VietMap API Key</a>
             </div>
@@ -1191,16 +1199,17 @@ rtsp:
           <div style="display:flex;align-items:center;gap:.75rem;margin-bottom:.85rem">
             <div style="font-size:.8rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em;flex:1">Tuyến đường</div>
             <span id="ttRouteCount" style="font-size:.75rem;color:var(--text-muted)"></span>
+            <button class="btn btn-secondary btn-sm" onclick="openTTAutoGen()" title="Sinh tuyến TTI tự động từ các khu vực dạng tuyến của 1 lớp GIS — không cần vẽ điểm đầu/giữa/cuối">🤖 Sinh tuyến từ GIS</button>
             <button class="btn btn-primary btn-sm" onclick="openTTRoute(null)">+ Thêm tuyến</button>
           </div>
           <div class="table-wrap">
             <table>
               <thead><tr>
-                <th>#</th><th>Tên tuyến đường</th><th>Khu vực</th><th>Loại đường</th><th>Điểm đầu</th><th>Điểm cuối</th><th>Điểm giữa</th>
+                <th>#</th><th>Tên tuyến đường</th><th>Khu vực</th><th>Loại đường</th><th>Khu vực GIS</th><th>Điểm đầu</th><th>Điểm cuối</th><th>Điểm giữa</th>
                 <th style="text-align:right">Thao tác</th>
               </tr></thead>
               <tbody id="ttRoutesBody">
-                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:1.5rem">Đang tải…</td></tr>
+                <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:1.5rem">Đang tải…</td></tr>
               </tbody>
             </table>
           </div>
@@ -1825,6 +1834,60 @@ rtsp:
 </div>
 
 <!-- ═══════════════════ Travel Time Route Dialog ═══════════════════ -->
+<div class="dlg-backdrop" id="ttAutoGenDlg">
+  <div class="dlg" style="width:1180px;max-width:98vw;max-height:94vh;display:flex;flex-direction:column;padding:0;overflow:hidden">
+    <div style="display:flex;align-items:center;padding:1rem 1.25rem .75rem;border-bottom:1px solid var(--border);flex-shrink:0">
+      <h2 style="margin:0;font-size:1rem;flex:1">🤖 Sinh tuyến TTI từ GIS</h2>
+      <button class="btn btn-secondary btn-sm" onclick="closeTTAutoGen()" style="padding:.25rem .6rem">✕</button>
+    </div>
+    <div style="padding:.75rem 1.25rem;border-bottom:1px solid var(--border);display:flex;gap:.6rem;align-items:center;flex-wrap:wrap;font-size:.82rem;flex-shrink:0">
+      <label>Lớp GIS</label>
+      <select id="ttAgLayer" class="input" style="width:auto;min-width:220px;font-size:.82rem" onchange="ttAgModeChange()"></select>
+      <label>Loại</label>
+      <select id="ttAgMode" class="input" style="width:auto;font-size:.82rem" onchange="ttAgModeChange()">
+        <option value="lines">Khu vực dạng tuyến</option>
+        <option value="polygons">Khu vực dạng vùng — gợi ý trục cắt ngang (từ Flow)</option>
+      </select>
+      <span id="ttAgPolyBox" style="display:none;align-items:center;gap:.4rem">
+        <label>Vùng</label>
+        <select id="ttAgPolygon" class="input" style="width:auto;min-width:180px;font-size:.82rem"></select>
+        <label title="Cấp đường theo dữ liệu Flow: 1 = cao tốc/trục chính … 5 = đường nhỏ">Cấp đường tối đa</label>
+        <select id="ttAgMaxFrc" class="input" style="width:auto;font-size:.82rem">
+          <option value="2">1-2</option><option value="3" selected>1-3</option><option value="4">1-4</option><option value="5">Tất cả</option>
+        </select>
+      </span>
+      <label>Khoảng cách điểm (m)</label>
+      <input type="number" id="ttAgSpacing" class="input" min="50" step="50" style="width:90px;font-size:.82rem">
+      <label><input type="checkbox" id="ttAgBoth" checked> Sinh cả 2 chiều</label>
+      <button class="btn btn-primary btn-sm" onclick="ttAgPreview()">Xem trước</button>
+      <span id="ttAgStatus" style="color:var(--text-muted);font-size:.78rem"></span>
+    </div>
+    <div style="display:flex;flex:1;min-height:0;overflow:hidden">
+      <div style="flex:1.4;overflow:auto;padding:.6rem 1rem;min-width:0">
+        <div id="ttAgSkipped" style="display:none;font-size:.76rem;color:var(--text-muted);margin-bottom:.5rem"></div>
+        <table style="font-size:.78rem">
+          <thead><tr>
+            <th><input type="checkbox" id="ttAgAll" checked onchange="ttAgToggleAll(this.checked)"></th>
+            <th>Tên tuyến</th><th>Chiều</th><th title="Số chặng = số lần gọi API mỗi chu kỳ">Chặng</th>
+            <th title="Chiều dài đường vẽ GIS">Dài GIS</th><th title="Quãng đường xe thực sự đi theo VietMap — lệch nhiều so với chiều dài GIS là dấu hiệu đi vòng/quay đầu">Đi thực tế</th>
+            <th>Xử lý</th>
+          </tr></thead>
+          <tbody id="ttAgBody"><tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:1rem">Chọn lớp GIS rồi bấm "Xem trước"</td></tr></tbody>
+        </table>
+      </div>
+      <div style="flex:1;display:flex;flex-direction:column;padding:.6rem;border-left:1px solid var(--border);min-width:0">
+        <div id="ttAgMap" style="flex:1;min-height:380px;border-radius:8px;border:1px solid var(--border);background:var(--surface2)"></div>
+        <div style="font-size:.72rem;color:var(--text-muted);margin-top:.35rem">Nét đứt xám = các điểm sẽ lưu · Xanh = đường xe thực sự đi (VietMap). Bấm 1 dòng để xem.</div>
+      </div>
+    </div>
+    <div style="display:flex;gap:.6rem;align-items:center;padding:.75rem 1.25rem;border-top:1px solid var(--border);flex-shrink:0">
+      <span id="ttAgSummary" style="flex:1;font-size:.8rem;color:var(--text-muted)"></span>
+      <button class="btn btn-secondary" onclick="closeTTAutoGen()">Đóng</button>
+      <button class="btn btn-primary" id="ttAgCommitBtn" onclick="ttAgCommit()" disabled>Lưu</button>
+    </div>
+  </div>
+</div>
+
 <div class="dlg-backdrop" id="ttRouteDlg">
   <div class="dlg" style="width:860px;max-width:97vw;max-height:94vh;display:flex;flex-direction:column;padding:0;overflow:hidden">
     <!-- Header -->
@@ -1886,6 +1949,21 @@ rtsp:
           <div class="form-group" style="margin:0">
             <label style="font-size:.8rem">Loại đường</label>
             <select id="tt-route-roadtype" class="input" style="font-size:.83rem"></select>
+          </div>
+          <div class="form-group" style="margin:0">
+            <label style="font-size:.8rem" title="TTI của khu vực = tổng thời gian đi của mọi tuyến gắn vào khu vực đó / tổng thời gian khi thông thoáng — xem trang Thống kê">Khu vực GIS (tính TTI khu vực)</label>
+            <select id="tt-route-gis" class="input" style="font-size:.83rem"></select>
+          </div>
+          <div class="form-group" style="margin:0">
+            <label style="font-size:.8rem">Chiều</label>
+            <select id="tt-route-direction" class="input" style="font-size:.83rem">
+              <option value="">—</option>
+              <option value="forward">Chiều thuận</option>
+              <option value="reverse">Chiều ngược</option>
+            </select>
+          </div>
+          <div id="tt-route-source-note" style="display:none;font-size:.72rem;color:var(--text-muted);background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.4rem .55rem">
+            🤖 Tuyến do hệ thống tự tạo từ GIS — vẫn có thể đổi tên, sửa điểm như tuyến thường.
           </div>
 
           <!-- Point display (read-only, filled by map) -->
@@ -6629,6 +6707,7 @@ async function loadTTConfig() {
     document.getElementById('tt-gscript').value = c.googleScriptUrl || '';
     ttSetInterval(c.intervalMin || 15);
     document.getElementById('tt-concurrency').value = c.concurrency || 5;
+    document.getElementById('tt-autogen-spacing').value = c.autoWaypointSpacingM || 300;
   } catch (_) {}
 }
 
@@ -6646,6 +6725,7 @@ async function saveTTConfig() {
     googleScriptUrl: document.getElementById('tt-gscript').value.trim(),
     intervalMin:     ttGetIntervalMin(),
     concurrency:     parseInt(document.getElementById('tt-concurrency').value, 10) || 5,
+    autoWaypointSpacingM: parseInt(document.getElementById('tt-autogen-spacing').value, 10) || 300,
   };
   try {
     await apiFetch('/api/traveltime/config', {
@@ -6725,9 +6805,53 @@ async function ttRunNow() {
 
 // ── Routes ───────────────────────────────────────────────────────
 
+// _ttGisLayers: internal/gis layers + features (GET /api/gis/data) — the
+// "Khu vực GIS" a route can be linked to, so its travel time counts toward
+// that zone's TTI on the Thống kê page.
+let _ttGisLayers = [];
+
+async function loadTTGisLayers() {
+  try { _ttGisLayers = await apiFetch('/api/gis/data') || []; }
+  catch (_) { _ttGisLayers = []; }
+}
+
+// ttGisZoneLabel: "Lớp › Khu vực" for a linked route, "" when unlinked,
+// or a warning when the linked GIS feature no longer exists.
+function ttGisZoneLabel(r) {
+  if (!r.gisFeatureId) return '';
+  const layer = _ttGisLayers.find(l => l.id === r.gisLayerId);
+  const feat = layer && (layer.features || []).find(f => f.id === r.gisFeatureId);
+  if (!feat) return '⚠ (đối tượng GIS đã xoá)';
+  return `${layer.name} › ${feat.label || '(chưa đặt tên)'}`;
+}
+
+const TT_DIR_LABEL = { forward: 'chiều thuận', reverse: 'chiều ngược' };
+
+function renderTTRouteGisOptions(selLayer, selFeature) {
+  const sel = document.getElementById('tt-route-gis');
+  let html = '<option value="">— Không gắn khu vực —</option>';
+  _ttGisLayers.forEach(l => {
+    const feats = l.features || [];
+    if (!feats.length) return;
+    html += `<optgroup label="${esc(l.name)}">` +
+      feats.map(f => `<option value="${esc(l.id)}|${esc(f.id)}">${esc(f.label || '(chưa đặt tên)')}</option>`).join('') +
+      '</optgroup>';
+  });
+  sel.innerHTML = html;
+  const want = selFeature ? `${selLayer}|${selFeature}` : '';
+  if (want && ![...sel.options].some(o => o.value === want)) {
+    // Linked to a feature that was since deleted — keep it selectable so
+    // saving the route doesn't silently drop the link.
+    sel.insertAdjacentHTML('beforeend', `<option value="${esc(want)}">⚠ (đối tượng GIS đã xoá)</option>`);
+  }
+  sel.value = want;
+}
+
 async function loadTTRoutes() {
-  try { _ttRoutes = await apiFetch('/api/traveltime/routes') || []; }
-  catch (_) { _ttRoutes = []; }
+  try {
+    const [routes] = await Promise.all([apiFetch('/api/traveltime/routes'), loadTTGisLayers()]);
+    _ttRoutes = routes || [];
+  } catch (_) { _ttRoutes = []; }
   renderTTRoutes();
   drawTTOverviewMap(); // not awaited — table renders immediately, map fills in as routes are fetched
   populateSegRouteSelect(); // keep the segment-capture history query's route dropdown in sync, regardless of load order against loadSegMonths()
@@ -6737,7 +6861,7 @@ function renderTTRoutes() {
   document.getElementById('ttRouteCount').textContent = _ttRoutes.length + ' tuyến';
   const tbody = document.getElementById('ttRoutesBody');
   if (!_ttRoutes.length) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:1.5rem">Chưa có tuyến nào — nhấn "+ Thêm tuyến"</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:1.5rem">Chưa có tuyến nào — nhấn "+ Thêm tuyến"</td></tr>';
     return;
   }
   const tagOrDash = v => v ? esc(v) : '<em style="opacity:.5">—</em>';
@@ -6754,9 +6878,10 @@ function renderTTRoutes() {
   };
   tbody.innerHTML = _ttRoutes.map((r, i) => `<tr onmouseenter="ttOverviewSetHover('${esc(r.id)}')" onmouseleave="ttOverviewSetHover(null)">
     <td style="color:var(--text-muted)">${i+1}</td>
-    <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ttOverviewColor(i)};margin-right:.45rem;vertical-align:middle"></span><strong>${esc(r.name)}</strong></td>
+    <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ttOverviewColor(i)};margin-right:.45rem;vertical-align:middle"></span><strong>${esc(r.name)}</strong>${r.source === 'gis_auto' ? ' <span title="Tuyến do hệ thống tự tạo từ GIS" style="font-size:.68rem;padding:.05rem .35rem;border-radius:4px;background:rgba(99,102,241,.18);color:#818cf8;white-space:nowrap">🤖 Tự tạo</span>' : ''}${r.direction ? ` <span style="font-size:.7rem;color:var(--text-muted)">(${TT_DIR_LABEL[r.direction] || esc(r.direction)})</span>` : ''}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${tagOrDash(r.region)}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${tagOrDash(r.roadType)}</td>
+    <td style="font-size:.77rem;color:var(--text-muted)">${tagOrDash(ttGisZoneLabel(r))}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${esc(r.origin)}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${esc(r.destination)}</td>
     <td style="font-size:.77rem;color:var(--text-muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${wpSummary(r.waypoints)}</td>
@@ -7104,6 +7229,9 @@ function openTTRoute(id) {
   renderRouteRoadTypeOptions();
   document.getElementById('tt-route-region').value   = r ? (r.region   || '') : '';
   document.getElementById('tt-route-roadtype').value = r ? (r.roadType || '') : '';
+  renderTTRouteGisOptions(r && r.gisLayerId, r && r.gisFeatureId);
+  document.getElementById('tt-route-direction').value = r ? (r.direction || '') : '';
+  document.getElementById('tt-route-source-note').style.display = r && r.source === 'gis_auto' ? '' : 'none';
   document.getElementById('ttRouteDlg-btn').textContent = r ? 'Cập nhật' : 'Lưu';
   document.getElementById('ttRouteDlg').classList.add('open');
 
@@ -7138,7 +7266,13 @@ async function submitTTRoute(e) {
     waypoints:   document.getElementById('tt-route-wp').value.trim(),
     region:      document.getElementById('tt-route-region').value,
     roadType:    document.getElementById('tt-route-roadtype').value,
+    direction:   document.getElementById('tt-route-direction').value,
   };
+  // source/gisGeomHash are deliberately NOT sent — the server keeps the
+  // stored values (a route stays "🤖 Tự tạo" after being edited here).
+  const [gisLayerId, gisFeatureId] = (document.getElementById('tt-route-gis').value || '|').split('|');
+  body.gisLayerId = gisLayerId || '';
+  body.gisFeatureId = gisFeatureId || '';
   if (!body.name) { toast('Vui lòng nhập tên tuyến đường', 'error'); return; }
   try {
     if (id) {
@@ -7150,6 +7284,254 @@ async function submitTTRoute(e) {
     await loadTTRoutes();
     toast(id ? 'Đã cập nhật tuyến' : 'Đã thêm tuyến', 'success');
   } catch (e) { toast(e.message || 'Lỗi', 'error'); }
+}
+
+// ── 🤖 Sinh tuyến TTI từ GIS ────────────────────────────────────────
+// Line ("tuyến") zones: POST /api/traveltime/gis-autogen/preview builds one
+// route per direction from the drawn line, a point every N meters.
+// Polygon ("vùng") zones: GET /api/traffic/gis-crossing-roads suggests the
+// roads crossing the zone from Flow data. Either way nothing is saved
+// until "Lưu" (POST .../gis-autogen/commit). Each proposal is also routed
+// once through VietMap to compare the real driven distance against the
+// drawn length — a big gap means the route detours or U-turns (e.g. a
+// point snapped to the opposite carriageway of a divided road).
+let _ttAgProposals = [];
+let _ttAgMap = null, _ttAgMapReady = false;
+const TT_AG_DETOUR_RATIO = 1.3;
+
+async function openTTAutoGen() {
+  document.getElementById('ttAutoGenDlg').classList.add('open');
+  await loadTTGisLayers();
+  const sel = document.getElementById('ttAgLayer');
+  sel.innerHTML = _ttGisLayers.length
+    ? _ttGisLayers.map(l => `<option value="${esc(l.id)}">${esc(l.name)} (${(l.features || []).length})</option>`).join('')
+    : '<option value="">— Chưa có lớp GIS nào —</option>';
+  let spacing = 300;
+  try { spacing = (await apiFetch('/api/traveltime/config')).autoWaypointSpacingM || 300; } catch (_) {}
+  document.getElementById('ttAgSpacing').value = spacing;
+  ttAgModeChange();
+  _loadVietmapGL(ttAgEnsureMap);
+}
+
+function closeTTAutoGen() {
+  document.getElementById('ttAutoGenDlg').classList.remove('open');
+}
+
+function ttAgModeChange() {
+  const poly = document.getElementById('ttAgMode').value === 'polygons';
+  document.getElementById('ttAgPolyBox').style.display = poly ? 'inline-flex' : 'none';
+  const layer = _ttGisLayers.find(l => l.id === document.getElementById('ttAgLayer').value);
+  const polys = ((layer && layer.features) || []).filter(f => f.kind === 'polygon');
+  document.getElementById('ttAgPolygon').innerHTML = polys.length
+    ? polys.map(f => `<option value="${esc(f.id)}">${esc(f.label || '(chưa đặt tên)')}</option>`).join('')
+    : '<option value="">— Lớp này không có vùng —</option>';
+  _ttAgProposals = [];
+  document.getElementById('ttAgSkipped').style.display = 'none';
+  document.getElementById('ttAgStatus').textContent = '';
+  ttAgRender();
+}
+
+// Default handling per proposal: never duplicate something already there.
+function ttAgDefaultAction(p) {
+  if (p.generatedRouteId) return 'skip';
+  if (p.similarRouteId) return p.similarLinked ? 'skip' : 'link';
+  return 'create';
+}
+
+async function ttAgPreview() {
+  const layerId = document.getElementById('ttAgLayer').value;
+  const statusEl = document.getElementById('ttAgStatus');
+  if (!layerId) { toast('Chọn lớp GIS', 'error'); return; }
+  const spacingM = parseInt(document.getElementById('ttAgSpacing').value, 10) || 300;
+  const both = document.getElementById('ttAgBoth').checked;
+  statusEl.textContent = 'Đang tạo đề xuất…';
+  let res;
+  try {
+    if (document.getElementById('ttAgMode').value === 'polygons') {
+      const featureId = document.getElementById('ttAgPolygon').value;
+      if (!featureId) { statusEl.textContent = ''; toast('Lớp này không có khu vực dạng vùng', 'error'); return; }
+      const qs = new URLSearchParams({ layerId, featureId, spacingM, both: both ? '1' : '0', maxFrc: document.getElementById('ttAgMaxFrc').value });
+      res = await apiFetch('/api/traffic/gis-crossing-roads?' + qs.toString());
+    } else {
+      res = await apiFetch('/api/traveltime/gis-autogen/preview', { method: 'POST', body: { layerId, spacingM, bothDirections: both } });
+    }
+  } catch (e) { statusEl.textContent = '✗ ' + e.message; return; }
+
+  _ttAgProposals = (res.proposals || []).map(p => {
+    const action = ttAgDefaultAction(p);
+    return { ...p, action, checked: action !== 'skip' };
+  });
+  const skipped = res.skipped || [];
+  const skEl = document.getElementById('ttAgSkipped');
+  skEl.style.display = (skipped.length || res.note) ? '' : 'none';
+  skEl.innerHTML = (res.note ? `<div>ℹ ${esc(res.note)}</div>` : '') + (skipped.length
+    ? `Bỏ qua ${skipped.length} khu vực: ` + skipped.map(k => `<b>${esc(k.label)}</b> (${esc(k.reason)})`).join('; ')
+    : '');
+  statusEl.textContent = `${_ttAgProposals.length} tuyến đề xuất — đang kiểm tra đường đi thực tế…`;
+  ttAgRender();
+  if (_ttAgProposals.length) ttAgShow(0);
+  await ttAgCheckDetours();
+  statusEl.textContent = `${_ttAgProposals.length} tuyến đề xuất`;
+}
+
+// ttAgCheckDetours routes each proposal once through VietMap (same proxy
+// as "Xem lộ trình") and records the real driven distance + path.
+async function ttAgCheckDetours() {
+  const list = _ttAgProposals;
+  await ttMapWithConcurrency(list, 3, async (p, i) => {
+    try {
+      const geom = await ttFetchRouteGeom(p);
+      p.routedCoords = geom.coords;
+      p.routedM = geom.distanceM;
+    } catch (_) { p.routedErr = true; }
+    if (list === _ttAgProposals) ttAgRenderRouted(i);
+  });
+}
+
+function ttAgRoutedCell(p) {
+  if (p.routedErr) return '<span style="color:var(--text-muted)" title="Không gọi được VietMap Route">—</span>';
+  if (p.routedM == null) return '<span style="color:var(--text-muted)">…</span>';
+  const ratio = p.lengthM > 0 ? p.routedM / p.lengthM : 1;
+  const km = (p.routedM / 1000).toFixed(2) + ' km';
+  return ratio > TT_AG_DETOUR_RATIO
+    ? `${km} <span style="color:var(--red);font-weight:700" title="Quãng đường đi thực tế dài hơn đường vẽ GIS ${Math.round((ratio - 1) * 100)}% — có thể đi vòng / quay đầu. Bấm dòng này để xem trên bản đồ, chỉnh lại sau khi lưu nếu cần.">⚠ ×${ratio.toFixed(2)}</span>`
+    : km;
+}
+
+function ttAgRenderRouted(i) {
+  const cell = document.querySelector(`#ttAgBody tr[data-i="${i}"] .tt-ag-routed`);
+  if (cell) cell.innerHTML = ttAgRoutedCell(_ttAgProposals[i]);
+}
+
+function ttAgRender() {
+  const tbody = document.getElementById('ttAgBody');
+  if (!_ttAgProposals.length) {
+    tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:1rem">Chưa có đề xuất — chọn lớp GIS rồi bấm "Xem trước"</td></tr>';
+    ttAgUpdateSummary();
+    return;
+  }
+  tbody.innerHTML = _ttAgProposals.map((p, i) => {
+    let note = '';
+    if (p.generatedRouteId) note = p.geomChanged ? '⚠ Đã sinh trước đó — hình dạng GIS / khoảng cách đã thay đổi kể từ khi sinh' : 'Đã sinh trước đó';
+    else if (p.similarRouteId && p.similarLinked) note = `Đã có tuyến "${esc(p.similarRouteName)}" gắn vào khu vực này`;
+    else if (p.similarRouteId) note = `Trùng đầu/cuối với tuyến có sẵn "${esc(p.similarRouteName)}"`;
+    const opts = [['create', 'Tạo tuyến mới']];
+    if (p.similarRouteId && !p.similarLinked) opts.push(['link', 'Gắn tuyến có sẵn vào khu vực']);
+    opts.push(['skip', 'Bỏ qua']);
+    return `<tr data-i="${i}" style="cursor:pointer">
+      <td><input type="checkbox" class="tt-ag-chk" data-i="${i}" ${p.checked ? 'checked' : ''}></td>
+      <td style="min-width:220px"><input class="input tt-ag-name" data-i="${i}" value="${esc(p.name)}" style="font-size:.76rem;padding:.2rem .4rem">
+        ${note ? `<div style="font-size:.7rem;color:var(--text-muted);margin-top:.15rem">${note}</div>` : ''}</td>
+      <td style="white-space:nowrap">${TT_DIR_LABEL[p.direction] || '—'}</td>
+      <td>${p.legCount}</td>
+      <td style="white-space:nowrap">${(p.lengthM / 1000).toFixed(2)} km</td>
+      <td class="tt-ag-routed" style="white-space:nowrap">${ttAgRoutedCell(p)}</td>
+      <td><select class="input tt-ag-action" data-i="${i}" style="font-size:.74rem;padding:.15rem .3rem;width:auto">
+        ${opts.map(([v, t]) => `<option value="${v}" ${p.action === v ? 'selected' : ''}>${t}</option>`).join('')}</select></td>
+    </tr>`;
+  }).join('');
+  ttAgUpdateSummary();
+}
+
+document.getElementById('ttAgBody').addEventListener('change', e => {
+  const i = +e.target.dataset.i;
+  const p = _ttAgProposals[i];
+  if (!p) return;
+  if (e.target.classList.contains('tt-ag-chk')) p.checked = e.target.checked;
+  if (e.target.classList.contains('tt-ag-action')) { p.action = e.target.value; p.checked = p.action !== 'skip'; ttAgRender(); return; }
+  ttAgUpdateSummary();
+});
+document.getElementById('ttAgBody').addEventListener('input', e => {
+  if (!e.target.classList.contains('tt-ag-name')) return;
+  const p = _ttAgProposals[+e.target.dataset.i];
+  if (p) p.name = e.target.value;
+});
+document.getElementById('ttAgBody').addEventListener('click', e => {
+  if (e.target.closest('input,select')) return;
+  const row = e.target.closest('tr[data-i]');
+  if (row) ttAgShow(+row.dataset.i);
+});
+
+function ttAgToggleAll(on) {
+  _ttAgProposals.forEach(p => { p.checked = on && p.action !== 'skip'; });
+  ttAgRender();
+}
+
+function ttAgSelected() { return _ttAgProposals.filter(p => p.checked && p.action !== 'skip'); }
+
+function ttAgUpdateSummary() {
+  const sel = ttAgSelected();
+  const nCreate = sel.filter(p => p.action === 'create').length;
+  const nLink = sel.filter(p => p.action === 'link').length;
+  const legs = sel.filter(p => p.action === 'create').reduce((s, p) => s + p.legCount, 0);
+  document.getElementById('ttAgSummary').textContent = sel.length
+    ? `Sẽ tạo ${nCreate} tuyến mới (${legs} chặng ≈ ${legs} lần gọi API mỗi chu kỳ)` + (nLink ? `, gắn ${nLink} tuyến có sẵn vào khu vực` : '')
+    : 'Chưa chọn tuyến nào';
+  const btn = document.getElementById('ttAgCommitBtn');
+  btn.disabled = !sel.length;
+  btn.textContent = sel.length ? `Lưu ${sel.length} tuyến` : 'Lưu';
+}
+
+async function ttAgCommit() {
+  const sel = ttAgSelected();
+  if (!sel.length) return;
+  if (sel.some(p => !p.name.trim())) { toast('Tên tuyến không được để trống', 'error'); return; }
+  const items = sel.map(p => {
+    const { checked, action, routedCoords, routedM, routedErr, ...proposal } = p;
+    return { action, routeId: action === 'link' ? p.similarRouteId : undefined, ...proposal };
+  });
+  const btn = document.getElementById('ttAgCommitBtn');
+  btn.disabled = true;
+  try {
+    const res = await apiFetch('/api/traveltime/gis-autogen/commit', { method: 'POST', body: { items } });
+    toast(`Đã tạo ${res.created} tuyến, gắn ${res.linked} tuyến có sẵn`, 'success');
+    await loadTTRoutes();
+    await ttAgPreview(); // refresh: newly saved ones now show as "đã sinh"/"đã gắn"
+  } catch (e) {
+    toast('Lưu thất bại: ' + e.message, 'error');
+    await loadTTRoutes();
+  } finally { ttAgUpdateSummary(); }
+}
+
+async function ttAgEnsureMap() {
+  if (_ttAgMap) return;
+  try {
+    const { apikey } = await apiFetch('/api/vietmap/key');
+    if (!apikey) { document.getElementById('ttAgMap').textContent = 'Chưa cấu hình VietMap API Key'; return; }
+    _ttAgMap = new vietmapgl.Map({
+      container: 'ttAgMap', style: `https://maps.vietmap.vn/maps/styles/lm/style.json?apikey=${apikey}`,
+      center: [106.7, 10.78], zoom: 12,
+    });
+    _ttAgMap.on('load', () => {
+      _ttAgMap.addSource('ag-route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      _ttAgMap.addLayer({ id: 'ag-route-line', type: 'line', source: 'ag-route', paint: { 'line-color': '#3b82f6', 'line-width': 5, 'line-opacity': .8 } });
+      _ttAgMap.addSource('ag-pts', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+      _ttAgMap.addLayer({ id: 'ag-pts-line', type: 'line', source: 'ag-pts', paint: { 'line-color': '#9ca3af', 'line-width': 2, 'line-dasharray': [2, 2] } });
+      _ttAgMap.addLayer({ id: 'ag-pts-dot', type: 'circle', source: 'ag-pts', filter: ['==', '$type', 'Point'],
+        paint: { 'circle-radius': 4, 'circle-color': ['get', 'color'], 'circle-stroke-width': 1, 'circle-stroke-color': '#fff' } });
+      _ttAgMapReady = true;
+    });
+  } catch (_) {}
+}
+
+function ttAgPointList(p) {
+  return [p.origin, ...(p.waypoints ? p.waypoints.split('|') : []), p.destination]
+    .map(s => s.split(',').map(Number)).map(([lat, lng]) => [lng, lat]);
+}
+
+function ttAgShow(i) {
+  document.querySelectorAll('#ttAgBody tr[data-i]').forEach(tr => tr.style.background = +tr.dataset.i === i ? 'var(--surface2)' : '');
+  const p = _ttAgProposals[i];
+  if (!p || !_ttAgMapReady) return;
+  const pts = ttAgPointList(p);
+  const dots = pts.map((c, k) => ({ type: 'Feature', properties: { color: k === 0 ? '#22c55e' : k === pts.length - 1 ? '#ef4444' : '#60a5fa' }, geometry: { type: 'Point', coordinates: c } }));
+  _ttAgMap.getSource('ag-pts').setData({ type: 'FeatureCollection', features: [{ type: 'Feature', geometry: { type: 'LineString', coordinates: pts } }, ...dots] });
+  _ttAgMap.getSource('ag-route').setData(p.routedCoords
+    ? { type: 'Feature', geometry: { type: 'LineString', coordinates: p.routedCoords } }
+    : { type: 'FeatureCollection', features: [] });
+  const all = pts.concat(p.routedCoords || []);
+  const lngs = all.map(c => c[0]), lats = all.map(c => c[1]);
+  _ttAgMap.fitBounds([[Math.min(...lngs), Math.min(...lats)], [Math.max(...lngs), Math.max(...lats)]], { padding: 50, maxZoom: 17, duration: 400 });
 }
 
 // ── Route overview map ("tuyến nào đã được theo dõi") ───────────────
@@ -7220,7 +7602,7 @@ async function ttFetchRouteGeom(r) {
   if (data?.error || !data?.paths?.length) throw new Error('no route');
   const coords = data.paths[0].points?.coordinates ?? data.paths[0].points;
   if (!coords || coords.length < 2) throw new Error('bad geometry');
-  return { coords };
+  return { coords, distanceM: data.paths[0].distance };
 }
 
 // Runs `fn` over `items` with at most `limit` in flight at once.

@@ -649,7 +649,8 @@ function renderTtsTable() {
     const status = h.covered
       ? `<span style="color:var(--text-muted)" title="${escHtml(h.coveredByRoute || '')}">✓ Đã theo dõi</span>`
       : '<span style="color:var(--amber,#f59e0b)">Chưa theo dõi</span>';
-    const addBtn = h.covered ? '' : `<button class="btn btn-secondary btn-sm" data-action="add" data-key="${escHtml(h.key)}">+ Thêm vào theo dõi</button>`;
+    const addBtn = (h.covered ? '' : `<button class="btn btn-secondary btn-sm" data-action="add" data-key="${escHtml(h.key)}">+ Thêm vào theo dõi</button>`) +
+      ((getUser() || {}).role === 'admin' ? ` <button class="btn btn-secondary btn-sm" data-action="gis" data-key="${escHtml(h.key)}" title="Lưu đoạn đường này thành 1 khu vực dạng tuyến trong lớp GIS, để tự sinh tuyến TTI cho nó">➕ Lớp GIS</button>` : '');
     return `<tr data-key="${escHtml(h.key)}" class="tts-hotspot-row" title="Bấm để xem vị trí trên bản đồ + chi tiết theo khung giờ bên dưới">
       <td><strong>${name}</strong></td>
       <td>${h.congestedCount} lần</td>
@@ -675,6 +676,15 @@ function renderTtsTable() {
 document.getElementById('ttsTableBody').addEventListener('click', e => {
   const addBtn = e.target.closest('[data-action="add"]');
   if (addBtn) { ttsPrefillFromHotspot(addBtn.dataset.key); return; }
+  const gisBtn = e.target.closest('[data-action="gis"]');
+  if (gisBtn) {
+    const h = _ttsHotspots.find(x => x.key === gisBtn.dataset.key);
+    if (h) {
+      const name = h.mergedRoadNames && h.mergedRoadNames.length > 1 ? h.mergedRoadNames.join(' + ') : (h.description || '');
+      openAddToGisLayerDialog(name, ttsHotspotLineCoords(h));
+    }
+    return;
+  }
   const row = e.target.closest('tr[data-key]');
   if (row) ttsShowHotspotOnMap(row.dataset.key);
 });

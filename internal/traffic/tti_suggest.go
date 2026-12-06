@@ -258,6 +258,23 @@ type hotspotAgg struct {
 // LOS band the chosen minTTI corresponds to, independently of how high
 // minCongestedCount itself is set.
 func computeHotspots(from, to time.Time, minTTI float64, minScans, minCongestedCount int, gridRadiusM float64, limit int, wardIDs []string) (*HotspotReport, error) {
+	return computeHotspotsFiltered(from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit, wardIDs, nil)
+}
+
+// computeHotspotsFiltered is computeHotspots' own full implementation,
+// plus one extra per-row hook: exclude, when non-nil, is called with
+// every candidate row's own first_lat/first_lng BEFORE it's folded into
+// any group — a row it returns true for never becomes part of any
+// hotspot here, exactly like the wardIDs/pointInWards check right below
+// it. computeHotspots itself always passes nil (no exclusion at all);
+// internal/traffic/gis_stats.go's computeGisOutsideHotspots is the other
+// caller, passing a gis.MatchFeatureInLayer-backed predicate so a row
+// already counted inside some internal/gis Feature's own zone (i.e.
+// already part of that feature's GisAreaStat row — see computeGisStats)
+// never ALSO shows up here as a separate, overlapping "ngoài danh sách
+// GIS" candidate — "phía dưới danh sách các điểm GIS ... sẽ là các danh
+// sách các điểm gộp CHƯA nằm trong danh sách [GIS] đã có".
+func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCongestedCount int, gridRadiusM float64, limit int, wardIDs []string, exclude func(lat, lng float64) bool) (*HotspotReport, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
 	}
@@ -323,6 +340,9 @@ func computeHotspots(from, to time.Time, minTTI float64, minScans, minCongestedC
 		}
 		if !pointInWards(firstLat, firstLng, selectedWards) {
 			continue // outside the chosen administrative-boundary filter
+		}
+		if exclude != nil && exclude(firstLat, firstLng) {
+			continue
 		}
 
 		key := hotspotGroupKey(regionName, description, firstLat, firstLng, gridRadiusM)

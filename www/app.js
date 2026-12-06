@@ -741,3 +741,53 @@ async function initApp(requiredTab) {
     });
   }
 }
+
+// openAddToGisLayerDialog — "➕ Thêm vào lớp GIS": saves a road stretch
+// discovered from Flow data (a hotspot on Gợi ý tuyến TTI / Thống kê) as a
+// GIS line feature ("tuyến") in a chosen layer, so Routing routes can then
+// be generated for it (Admin → Config → Travel time → 🤖 Sinh tuyến từ
+// GIS). line is [[lng,lat],...] in travel order. Admin only — GIS feature
+// create is admin-only server-side.
+async function openAddToGisLayerDialog(label, line) {
+  if (!line || line.length < 2) { toast('Điểm này không có hình dạng tuyến để thêm', 'error'); return; }
+  let layers = [];
+  try { layers = await apiFetch('/api/gis/data') || []; } catch (e) { toast('Không tải được danh sách lớp GIS: ' + e.message, 'error'); return; }
+  if (!layers.length) { toast('Chưa có lớp GIS nào — tạo lớp ở trang Map → Dữ liệu GIS', 'error'); return; }
+
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center';
+  wrap.innerHTML = `<div style="background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;padding:1rem 1.1rem;width:380px;max-width:94vw;font-size:.84rem">
+    <div style="font-weight:700;margin-bottom:.6rem">➕ Thêm vào lớp GIS (dạng tuyến)</div>
+    <label style="display:block;font-size:.76rem;color:var(--text-muted)">Lớp GIS</label>
+    <select class="ag-layer" style="width:100%;margin:.15rem 0 .5rem;padding:.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px">
+      ${layers.map(l => `<option value="${escHtml(l.id)}">${escHtml(l.name)} (${(l.features || []).length})</option>`).join('')}
+    </select>
+    <label style="display:block;font-size:.76rem;color:var(--text-muted)">Tên khu vực</label>
+    <input class="ag-label" style="width:100%;margin:.15rem 0 .5rem;padding:.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px">
+    <label style="display:block;font-size:.76rem;color:var(--text-muted)">Bán kính vùng đệm (m) — dùng cho thống kê Flow</label>
+    <input class="ag-radius" type="number" min="1" value="50" style="width:100%;margin:.15rem 0 .5rem;padding:.3rem;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:6px">
+    <div style="font-size:.72rem;color:var(--text-muted);margin-bottom:.7rem">Sau khi thêm: Admin → Config → Travel time → "🤖 Sinh tuyến từ GIS" để tạo tuyến TTI cho khu vực này.</div>
+    <div style="display:flex;gap:.5rem;justify-content:flex-end">
+      <button class="btn btn-secondary btn-sm ag-cancel">Hủy</button>
+      <button class="btn btn-primary btn-sm ag-save">Thêm</button>
+    </div></div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelector('.ag-label').value = label || '';
+  const close = () => wrap.remove();
+  wrap.querySelector('.ag-cancel').onclick = close;
+  wrap.addEventListener('click', e => { if (e.target === wrap) close(); });
+  wrap.querySelector('.ag-save').onclick = async () => {
+    const layerId = wrap.querySelector('.ag-layer').value;
+    const name = wrap.querySelector('.ag-label').value.trim();
+    const radius = parseFloat(wrap.querySelector('.ag-radius').value);
+    if (!name) { toast('Nhập tên khu vực', 'error'); return; }
+    if (!(radius > 0)) { toast('Bán kính phải > 0', 'error'); return; }
+    try {
+      await apiFetch('/api/gis/layers/' + encodeURIComponent(layerId) + '/features', {
+        method: 'POST', body: { label: name, kind: 'segment', line, radius_m: radius },
+      });
+      close();
+      toast(`Đã thêm "${name}" vào lớp GIS`, 'success');
+    } catch (e) { toast('Thêm thất bại: ' + e.message, 'error'); }
+  };
+}

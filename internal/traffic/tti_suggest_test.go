@@ -25,6 +25,9 @@ import (
 // unexported nil rstore if Init() was never called.
 var (
 	ttInitOnce sync.Once
+	// ttTestDir is the temp config dir traveltime.Init() was pointed at —
+	// its travel_logs/ subdir is where tests write log fixtures.
+	ttTestDir string
 )
 
 func ensureTravelTimeInit(t *testing.T) {
@@ -34,6 +37,7 @@ func ensureTravelTimeInit(t *testing.T) {
 		if err != nil {
 			t.Fatalf("mkdir temp dir: %v", err)
 		}
+		ttTestDir = dir
 		app.ConfigPath = filepath.Join(dir, "go2rtc.yaml")
 		traveltime.Init()
 	})

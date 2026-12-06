@@ -17,6 +17,81 @@ import (
 func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-stats", handleThongKeGisStats)
 	http.HandleFunc("/api/thong-ke/gis-area-timeline", handleThongKeGisAreaTimeline)
+	http.HandleFunc("/api/thong-ke/gis-outside-hotspots", handleThongKeGisOutsideHotspots)
+	http.HandleFunc("/api/thong-ke/gis-routing-stats", handleThongKeGisRoutingStats)
+	http.HandleFunc("/api/thong-ke/gis-routing-timeline", handleThongKeGisRoutingTimeline)
+	http.HandleFunc("/api/traffic/gis-crossing-roads", handleGisCrossingRoads)
+}
+
+// handleThongKeGisRoutingStats  GET /api/thong-ke/gis-routing-stats
+//
+//	?layerId=&from=RFC3339&to=RFC3339&minTti=
+//
+// Zone TTI/LOS from Routing travel times — see computeGisRoutingStats.
+func handleThongKeGisRoutingStats(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	layerID := q.Get("layerId")
+	if layerID == "" {
+		http.Error(w, "layerId is required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	report, err := computeGisRoutingStats(layerID, from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, report)
+}
+
+// handleThongKeGisRoutingTimeline  GET /api/thong-ke/gis-routing-timeline
+//
+//	?layerId=&featureId=&routeId=(optional)&from=RFC3339&to=RFC3339&minTti=
+func handleThongKeGisRoutingTimeline(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	layerID, featureID := q.Get("layerId"), q.Get("featureId")
+	if layerID == "" || featureID == "" {
+		http.Error(w, "layerId and featureId are required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	tl, err := computeGisRoutingTimeline(layerID, featureID, q.Get("routeId"), from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, tl)
+}
+
+// thongKeGet is the shared "authenticated GET" gate for this page's
+// endpoints — TabThongKe itself is enforced by internal/auth's
+// tabExtraPaths before the request gets here.
+func thongKeGet(w http.ResponseWriter, r *http.Request) bool {
+	if _, ok := auth.UserFromContext(r.Context()); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return false
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return false
+	}
+	return true
 }
 
 // handleThongKeGisStats  GET /api/thong-ke/gis-stats
@@ -97,4 +172,49 @@ func handleThongKeGisAreaTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, tl)
+}
+
+// handleThongKeGisOutsideHotspots  GET /api/thong-ke/gis-outside-hotspots
+//
+//	?layerId=&from=RFC3339&to=RFC3339&minTti=&minScans=&minOccurrences=&gridRadiusM=&limit=
+//
+// Same param names as /api/tti-suggest/hotspots (see handleTtiSuggestHotspots)
+// — "tương tự trang Gợi ý tuyến cần theo dõi TTI" — plus layerId, which is
+// mandatory here: this is the "điểm nóng ngoài danh sách GIS" list, so it
+// always needs to know which GIS layer's own features to exclude from
+// consideration (see computeGisOutsideHotspots).
+func handleThongKeGisOutsideHotspots(w http.ResponseWriter, r *http.Request) {
+	if _, ok := auth.UserFromContext(r.Context()); !ok {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	q := r.URL.Query()
+	layerID := q.Get("layerId")
+	if layerID == "" {
+		http.Error(w, "layerId is required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	minScans, _ := strconv.Atoi(q.Get("minScans"))
+	minCongestedCount, _ := strconv.Atoi(q.Get("minOccurrences"))
+	gridRadiusM, _ := strconv.ParseFloat(q.Get("gridRadiusM"), 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+
+	report, err := computeGisOutsideHotspots(layerID, from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, report)
 }
