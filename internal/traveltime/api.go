@@ -28,6 +28,8 @@ func registerHandlers() {
 	http.HandleFunc("/api/traveltime/forecast", handleForecast)
 	http.HandleFunc("/api/traveltime/holidays", handleHolidays)
 	http.HandleFunc("/api/traveltime/holidays/preview", handleHolidayPreview)
+	http.HandleFunc("/api/traveltime/gis-autogen/preview", handleGisAutogenPreview)
+	http.HandleFunc("/api/traveltime/gis-autogen/commit", handleGisAutogenCommit)
 	registerSegmentCaptureHandlers()
 }
 
@@ -107,6 +109,9 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if newCfg.Concurrency <= 0 {
 			newCfg.Concurrency = defaultCollectConcurrency
+		}
+		if newCfg.AutoWaypointSpacingM <= 0 {
+			newCfg.AutoWaypointSpacingM = defaultAutoWaypointSpacingM
 		}
 		wasRunning := isRunning()
 

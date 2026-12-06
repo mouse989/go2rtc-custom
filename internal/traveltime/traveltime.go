@@ -45,7 +45,13 @@ type Config struct {
 	// concurrent upstream calls (VietMap reverse-geocoding) — a reasonable
 	// default that hasn't needed tuning there.
 	Concurrency int `json:"concurrency"`
+	// AutoWaypointSpacingM: default distance between consecutive points
+	// when generating routes from GIS geometry (gis_autogen.go) — each
+	// pair is one routing call and one per-leg TTI. 0 → 300.
+	AutoWaypointSpacingM int `json:"autoWaypointSpacingM"`
 }
+
+const defaultAutoWaypointSpacingM = 300
 
 func defaultAppearance() TTIAppearance {
 	return TTIAppearance{
@@ -66,7 +72,7 @@ var (
 )
 
 func defaultConfig() Config {
-	return Config{IntervalMin: 15, Concurrency: defaultCollectConcurrency, Appearance: defaultAppearance()}
+	return Config{IntervalMin: 15, Concurrency: defaultCollectConcurrency, AutoWaypointSpacingM: defaultAutoWaypointSpacingM, Appearance: defaultAppearance()}
 }
 
 // Init initialises the travel-time module.
@@ -96,6 +102,9 @@ func Init() {
 	// shows the real value being used instead of a misleading 0.
 	if cfg.Concurrency <= 0 {
 		cfg.Concurrency = defaultCollectConcurrency
+	}
+	if cfg.AutoWaypointSpacingM <= 0 {
+		cfg.AutoWaypointSpacingM = defaultAutoWaypointSpacingM
 	}
 
 	routesFile := "travel_routes.json"

@@ -1,6 +1,7 @@
 package traveltime
 
 import (
+	"os"
 	"path/filepath"
 	"sync"
 	"testing"
@@ -129,8 +130,13 @@ var gisInitOnce sync.Once
 func ensureGisInit(t *testing.T) {
 	t.Helper()
 	gisInitOnce.Do(func() {
+		// os.MkdirTemp, not t.TempDir: the store outlives this one test.
+		dir, err := os.MkdirTemp("", "traveltime-gis-test-")
+		if err != nil {
+			t.Fatal(err)
+		}
 		prev := app.ConfigPath
-		app.ConfigPath = filepath.Join(t.TempDir(), "go2rtc.yaml")
+		app.ConfigPath = filepath.Join(dir, "go2rtc.yaml")
 		gis.Init()
 		app.ConfigPath = prev
 	})

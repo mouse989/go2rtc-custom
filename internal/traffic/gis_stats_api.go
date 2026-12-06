@@ -20,6 +20,7 @@ func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-outside-hotspots", handleThongKeGisOutsideHotspots)
 	http.HandleFunc("/api/thong-ke/gis-routing-stats", handleThongKeGisRoutingStats)
 	http.HandleFunc("/api/thong-ke/gis-routing-timeline", handleThongKeGisRoutingTimeline)
+	http.HandleFunc("/api/traffic/gis-crossing-roads", handleGisCrossingRoads)
 }
 
 // handleThongKeGisRoutingStats  GET /api/thong-ke/gis-routing-stats
