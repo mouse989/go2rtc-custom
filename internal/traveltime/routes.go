@@ -24,6 +24,83 @@ type Route struct {
 	// the same way they already are about every other field.
 	Region   string `json:"region,omitempty"`
 	RoadType string `json:"roadType,omitempty"`
+
+	// Source: "" (tạo thủ công — every route saved before this field
+	// existed) or RouteSourceGisAuto (sinh tự động từ một đối tượng GIS).
+	// Auto-generated routes live in this SAME store as manual ones, so the
+	// scheduler, logs, dashboards and the Config page treat them
+	// identically; this only drives the "🤖 Tự tạo" badge.
+	Source string `json:"source,omitempty"`
+	// GisLayerID/GisFeatureID tie the route to one internal/gis Feature
+	// ("khu vực") — its zone TTI is Σ duration / Σ base across every route
+	// linked to it. Manual routes can be linked too.
+	GisLayerID   string `json:"gisLayerId,omitempty"`
+	GisFeatureID string `json:"gisFeatureId,omitempty"`
+	// Direction: "" | RouteDirForward | RouteDirReverse — routing is
+	// directional, so a two-way road needs one route per direction.
+	Direction string `json:"direction,omitempty"`
+	// GisGeomHash fingerprints the GIS feature's geometry (+ spacing) the
+	// route was generated from — lets the UI warn "hình dạng GIS đã thay
+	// đổi kể từ khi sinh tuyến" without auto-regenerating anything.
+	GisGeomHash string `json:"gisGeomHash,omitempty"`
+}
+
+const (
+	RouteSourceGisAuto = "gis_auto"
+	RouteDirForward    = "forward"
+	RouteDirReverse    = "reverse"
+)
+
+// routeLinkKeys are the JSON keys handleRoutes' PUT preserves from the
+// stored route when the request body omits them — see mergeRouteLink.
+var routeLinkKeys = []string{"source", "gisLayerId", "gisFeatureId", "direction", "gisGeomHash"}
+
+// mergeRouteLink copies each GIS-link field from existing into upd unless
+// the PUT body explicitly carried that key (present keys win, even ""
+// — that's how a route gets unlinked). Without this, editing a route from
+// any form that doesn't know these fields (an older admin.html, the
+// tti-suggest page) would silently wipe its zone link, because PUT
+// replaces the whole route.
+func mergeRouteLink(upd, existing *Route, present map[string]bool) {
+	if !present["source"] {
+		upd.Source = existing.Source
+	}
+	if !present["gisLayerId"] {
+		upd.GisLayerID = existing.GisLayerID
+	}
+	if !present["gisFeatureId"] {
+		upd.GisFeatureID = existing.GisFeatureID
+	}
+	if !present["direction"] {
+		upd.Direction = existing.Direction
+	}
+	if !present["gisGeomHash"] {
+		upd.GisGeomHash = existing.GisGeomHash
+	}
+}
+
+// routeLinkKeysPresent reports which routeLinkKeys a PUT body actually
+// carried (regardless of value).
+func routeLinkKeysPresent(body []byte) map[string]bool {
+	var keys map[string]json.RawMessage
+	_ = json.Unmarshal(body, &keys)
+	present := make(map[string]bool, len(routeLinkKeys))
+	for _, k := range routeLinkKeys {
+		_, present[k] = keys[k]
+	}
+	return present
+}
+
+func getRoute(id string) (*Route, bool) {
+	rstore.mu.RLock()
+	defer rstore.mu.RUnlock()
+	for _, r := range rstore.routes {
+		if r.ID == id {
+			cp := *r
+			return &cp, true
+		}
+	}
+	return nil, false
 }
 
 type routeStore struct {

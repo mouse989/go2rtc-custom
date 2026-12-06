@@ -1196,11 +1196,11 @@ rtsp:
           <div class="table-wrap">
             <table>
               <thead><tr>
-                <th>#</th><th>Tên tuyến đường</th><th>Khu vực</th><th>Loại đường</th><th>Điểm đầu</th><th>Điểm cuối</th><th>Điểm giữa</th>
+                <th>#</th><th>Tên tuyến đường</th><th>Khu vực</th><th>Loại đường</th><th>Khu vực GIS</th><th>Điểm đầu</th><th>Điểm cuối</th><th>Điểm giữa</th>
                 <th style="text-align:right">Thao tác</th>
               </tr></thead>
               <tbody id="ttRoutesBody">
-                <tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:1.5rem">Đang tải…</td></tr>
+                <tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:1.5rem">Đang tải…</td></tr>
               </tbody>
             </table>
           </div>
@@ -1886,6 +1886,21 @@ rtsp:
           <div class="form-group" style="margin:0">
             <label style="font-size:.8rem">Loại đường</label>
             <select id="tt-route-roadtype" class="input" style="font-size:.83rem"></select>
+          </div>
+          <div class="form-group" style="margin:0">
+            <label style="font-size:.8rem" title="TTI của khu vực = tổng thời gian đi của mọi tuyến gắn vào khu vực đó / tổng thời gian khi thông thoáng — xem trang Thống kê">Khu vực GIS (tính TTI khu vực)</label>
+            <select id="tt-route-gis" class="input" style="font-size:.83rem"></select>
+          </div>
+          <div class="form-group" style="margin:0">
+            <label style="font-size:.8rem">Chiều</label>
+            <select id="tt-route-direction" class="input" style="font-size:.83rem">
+              <option value="">—</option>
+              <option value="forward">Chiều thuận</option>
+              <option value="reverse">Chiều ngược</option>
+            </select>
+          </div>
+          <div id="tt-route-source-note" style="display:none;font-size:.72rem;color:var(--text-muted);background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.4rem .55rem">
+            🤖 Tuyến do hệ thống tự tạo từ GIS — vẫn có thể đổi tên, sửa điểm như tuyến thường.
           </div>
 
           <!-- Point display (read-only, filled by map) -->
@@ -6725,9 +6740,53 @@ async function ttRunNow() {
 
 // ── Routes ───────────────────────────────────────────────────────
 
+// _ttGisLayers: internal/gis layers + features (GET /api/gis/data) — the
+// "Khu vực GIS" a route can be linked to, so its travel time counts toward
+// that zone's TTI on the Thống kê page.
+let _ttGisLayers = [];
+
+async function loadTTGisLayers() {
+  try { _ttGisLayers = await apiFetch('/api/gis/data') || []; }
+  catch (_) { _ttGisLayers = []; }
+}
+
+// ttGisZoneLabel: "Lớp › Khu vực" for a linked route, "" when unlinked,
+// or a warning when the linked GIS feature no longer exists.
+function ttGisZoneLabel(r) {
+  if (!r.gisFeatureId) return '';
+  const layer = _ttGisLayers.find(l => l.id === r.gisLayerId);
+  const feat = layer && (layer.features || []).find(f => f.id === r.gisFeatureId);
+  if (!feat) return '⚠ (đối tượng GIS đã xoá)';
+  return `${layer.name} › ${feat.label || '(chưa đặt tên)'}`;
+}
+
+const TT_DIR_LABEL = { forward: 'chiều thuận', reverse: 'chiều ngược' };
+
+function renderTTRouteGisOptions(selLayer, selFeature) {
+  const sel = document.getElementById('tt-route-gis');
+  let html = '<option value="">— Không gắn khu vực —</option>';
+  _ttGisLayers.forEach(l => {
+    const feats = l.features || [];
+    if (!feats.length) return;
+    html += `<optgroup label="${esc(l.name)}">` +
+      feats.map(f => `<option value="${esc(l.id)}|${esc(f.id)}">${esc(f.label || '(chưa đặt tên)')}</option>`).join('') +
+      '</optgroup>';
+  });
+  sel.innerHTML = html;
+  const want = selFeature ? `${selLayer}|${selFeature}` : '';
+  if (want && ![...sel.options].some(o => o.value === want)) {
+    // Linked to a feature that was since deleted — keep it selectable so
+    // saving the route doesn't silently drop the link.
+    sel.insertAdjacentHTML('beforeend', `<option value="${esc(want)}">⚠ (đối tượng GIS đã xoá)</option>`);
+  }
+  sel.value = want;
+}
+
 async function loadTTRoutes() {
-  try { _ttRoutes = await apiFetch('/api/traveltime/routes') || []; }
-  catch (_) { _ttRoutes = []; }
+  try {
+    const [routes] = await Promise.all([apiFetch('/api/traveltime/routes'), loadTTGisLayers()]);
+    _ttRoutes = routes || [];
+  } catch (_) { _ttRoutes = []; }
   renderTTRoutes();
   drawTTOverviewMap(); // not awaited — table renders immediately, map fills in as routes are fetched
   populateSegRouteSelect(); // keep the segment-capture history query's route dropdown in sync, regardless of load order against loadSegMonths()
@@ -6737,7 +6796,7 @@ function renderTTRoutes() {
   document.getElementById('ttRouteCount').textContent = _ttRoutes.length + ' tuyến';
   const tbody = document.getElementById('ttRoutesBody');
   if (!_ttRoutes.length) {
-    tbody.innerHTML = '<tr><td colspan="8" style="text-align:center;color:var(--text-muted);padding:1.5rem">Chưa có tuyến nào — nhấn "+ Thêm tuyến"</td></tr>';
+    tbody.innerHTML = '<tr><td colspan="9" style="text-align:center;color:var(--text-muted);padding:1.5rem">Chưa có tuyến nào — nhấn "+ Thêm tuyến"</td></tr>';
     return;
   }
   const tagOrDash = v => v ? esc(v) : '<em style="opacity:.5">—</em>';
@@ -6754,9 +6813,10 @@ function renderTTRoutes() {
   };
   tbody.innerHTML = _ttRoutes.map((r, i) => `<tr onmouseenter="ttOverviewSetHover('${esc(r.id)}')" onmouseleave="ttOverviewSetHover(null)">
     <td style="color:var(--text-muted)">${i+1}</td>
-    <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ttOverviewColor(i)};margin-right:.45rem;vertical-align:middle"></span><strong>${esc(r.name)}</strong></td>
+    <td><span style="display:inline-block;width:9px;height:9px;border-radius:50%;background:${ttOverviewColor(i)};margin-right:.45rem;vertical-align:middle"></span><strong>${esc(r.name)}</strong>${r.source === 'gis_auto' ? ' <span title="Tuyến do hệ thống tự tạo từ GIS" style="font-size:.68rem;padding:.05rem .35rem;border-radius:4px;background:rgba(99,102,241,.18);color:#818cf8;white-space:nowrap">🤖 Tự tạo</span>' : ''}${r.direction ? ` <span style="font-size:.7rem;color:var(--text-muted)">(${TT_DIR_LABEL[r.direction] || esc(r.direction)})</span>` : ''}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${tagOrDash(r.region)}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${tagOrDash(r.roadType)}</td>
+    <td style="font-size:.77rem;color:var(--text-muted)">${tagOrDash(ttGisZoneLabel(r))}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${esc(r.origin)}</td>
     <td style="font-size:.77rem;color:var(--text-muted)">${esc(r.destination)}</td>
     <td style="font-size:.77rem;color:var(--text-muted);max-width:220px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${wpSummary(r.waypoints)}</td>
@@ -7104,6 +7164,9 @@ function openTTRoute(id) {
   renderRouteRoadTypeOptions();
   document.getElementById('tt-route-region').value   = r ? (r.region   || '') : '';
   document.getElementById('tt-route-roadtype').value = r ? (r.roadType || '') : '';
+  renderTTRouteGisOptions(r && r.gisLayerId, r && r.gisFeatureId);
+  document.getElementById('tt-route-direction').value = r ? (r.direction || '') : '';
+  document.getElementById('tt-route-source-note').style.display = r && r.source === 'gis_auto' ? '' : 'none';
   document.getElementById('ttRouteDlg-btn').textContent = r ? 'Cập nhật' : 'Lưu';
   document.getElementById('ttRouteDlg').classList.add('open');
 
@@ -7138,7 +7201,13 @@ async function submitTTRoute(e) {
     waypoints:   document.getElementById('tt-route-wp').value.trim(),
     region:      document.getElementById('tt-route-region').value,
     roadType:    document.getElementById('tt-route-roadtype').value,
+    direction:   document.getElementById('tt-route-direction').value,
   };
+  // source/gisGeomHash are deliberately NOT sent — the server keeps the
+  // stored values (a route stays "🤖 Tự tạo" after being edited here).
+  const [gisLayerId, gisFeatureId] = (document.getElementById('tt-route-gis').value || '|').split('|');
+  body.gisLayerId = gisLayerId || '';
+  body.gisFeatureId = gisFeatureId || '';
   if (!body.name) { toast('Vui lòng nhập tên tuyến đường', 'error'); return; }
   try {
     if (id) {

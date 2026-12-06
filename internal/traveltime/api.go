@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/AlexxIT/go2rtc/internal/auth"
+	"github.com/AlexxIT/go2rtc/internal/gis"
 )
 
 func registerHandlers() {
@@ -200,6 +201,31 @@ func validateRouteTags(rt *Route) error {
 	return nil
 }
 
+// validateRouteLink checks the GIS-link fields: a known Source/Direction,
+// and GisLayerID+GisFeatureID set together, naming a feature that really
+// exists in that layer. prev (the stored route, on PUT) skips the
+// existence check when the link is unchanged — otherwise a route whose
+// GIS feature was deleted later could never be renamed/edited again.
+func validateRouteLink(rt, prev *Route) error {
+	if rt.Source != "" && rt.Source != RouteSourceGisAuto {
+		return fmt.Errorf("unknown source: %q", rt.Source)
+	}
+	if rt.Direction != "" && rt.Direction != RouteDirForward && rt.Direction != RouteDirReverse {
+		return fmt.Errorf("unknown direction: %q", rt.Direction)
+	}
+	if (rt.GisLayerID == "") != (rt.GisFeatureID == "") {
+		return fmt.Errorf("gisLayerId and gisFeatureId must be set together")
+	}
+	unchanged := prev != nil && prev.GisFeatureID == rt.GisFeatureID && prev.GisLayerID == rt.GisLayerID
+	if rt.GisFeatureID != "" && !unchanged {
+		f, ok := gis.GetFeature(rt.GisFeatureID)
+		if !ok || f.LayerID != rt.GisLayerID {
+			return fmt.Errorf("gis feature %q not found in layer %q", rt.GisFeatureID, rt.GisLayerID)
+		}
+	}
+	return nil
+}
+
 func handleRoutes(w http.ResponseWriter, r *http.Request) {
 	// GET/POST: admin or a TabTtiSuggest holder (that page's own "draw a
 	// route" tool). PUT/DELETE touch an EXISTING route and stay
@@ -233,6 +259,10 @@ func handleRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if err := validateRouteLink(&rt, nil); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		created, err := createRoute(&rt)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -246,8 +276,13 @@ func handleRoutes(w http.ResponseWriter, r *http.Request) {
 		if !requireAdmin(w, r) {
 			return
 		}
+		body, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+		if err != nil {
+			http.Error(w, "read error: "+err.Error(), http.StatusBadRequest)
+			return
+		}
 		var rt Route
-		if err := json.NewDecoder(r.Body).Decode(&rt); err != nil {
+		if err := json.Unmarshal(body, &rt); err != nil {
 			http.Error(w, "invalid JSON: "+err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -259,7 +294,17 @@ func handleRoutes(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "name, origin and destination are required", http.StatusBadRequest)
 			return
 		}
+		existing, ok := getRoute(rt.ID)
+		if !ok {
+			http.Error(w, fmt.Sprintf("route %q not found", rt.ID), http.StatusNotFound)
+			return
+		}
+		mergeRouteLink(&rt, existing, routeLinkKeysPresent(body))
 		if err := validateRouteTags(&rt); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := validateRouteLink(&rt, existing); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

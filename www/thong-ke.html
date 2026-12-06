@@ -151,12 +151,17 @@
     <div class="tk-section">
       <h3>🔎 Bộ lọc</h3>
       <p class="tk-hint">
-        Tổng hợp từ dữ liệu Flow Capture (internal/traffic) — giống cơ chế ở trang "Gợi ý tuyến TTI", nhưng thay vì tự phát hiện
-        điểm nóng theo tên/toạ độ, trang này thống kê theo ĐÚNG các khu vực/vùng/tuyến đã khai báo sẵn ở lớp dữ liệu GIS trên trang Map
-        (vd "28 điểm nguy cơ ùn tắc giao thông" — mỗi vùng đã có bán kính vùng đệm riêng). Mỗi khoảng ngày khác nhau có thể cho kết quả
-        khác nhau, nên bắt buộc chọn Từ ngày/Đến ngày (tối đa 62 ngày).
+        Thống kê theo ĐÚNG các khu vực/tuyến/vùng đã khai báo ở lớp dữ liệu GIS trên trang Map (vd "28 khu vực nguy cơ ùn tắc").
+        <b>Routing</b> (mặc định): TTI = tổng số phút đi thực tế / tổng số phút đi khi thông thoáng của các tuyến TTI gắn vào từng
+        khu vực (gắn ở Admin → Config → Travel time) — dùng để đánh giá LOS. <b>Flow</b>: công cụ phát hiện ban đầu theo JamFactor/tốc độ
+        (giống trang "Gợi ý tuyến TTI"). Bắt buộc chọn Từ ngày/Đến ngày (tối đa 62 ngày).
       </p>
       <div class="tk-row">
+        <label>Nguồn dữ liệu</label>
+        <select id="tkSource" onchange="tkSourceChange()">
+          <option value="routing" selected>Routing — TTI theo số phút đi (chính)</option>
+          <option value="flow">Flow — phát hiện theo JamFactor</option>
+        </select>
         <label>Lớp dữ liệu GIS</label>
         <select id="tkLayer" onchange="loadThongKe()" style="min-width:220px"></select>
         <label>Từ ngày</label>
@@ -175,7 +180,7 @@
       <div id="tkStatus" style="font-size:.78rem;color:var(--text-muted)"></div>
       <div id="tkDataQuality" style="font-size:.76rem;color:var(--text-muted);margin-top:.3rem"></div>
 
-      <div class="tk-row" style="margin-top:.6rem;padding-top:.6rem;border-top:1px dashed var(--border)">
+      <div class="tk-row" id="tkOutsideRow" style="margin-top:.6rem;padding-top:.6rem;border-top:1px dashed var(--border)">
         <label style="display:inline-flex;align-items:center;gap:.35rem;white-space:normal">
           <input type="checkbox" id="tkShowOutside" onchange="tkOutsideEnabledChange()">
           ➕ Thống kê thêm các điểm ngoài danh sách GIS
@@ -200,20 +205,11 @@
     </div>
 
     <div class="tk-section">
-      <h3>📍 Điểm nóng theo dõi TTI</h3>
+      <h3 id="tkTableTitle">📍 TTI theo khu vực</h3>
       <div style="overflow-x:auto">
         <table class="tk-table">
-          <thead>
-            <tr>
-              <th>Tên khu vực</th>
-              <th class="tk-sortable" onclick="tkSortBy('congestedCount')" title="Bấm để sắp xếp">Số lần xuất hiện <span class="tk-sort-arrow" data-key="congestedCount"></span></th>
-              <th class="tk-sortable" onclick="tkSortBy('avgJamFactor')" title="Bấm để sắp xếp">JF trung bình <span class="tk-sort-arrow" data-key="avgJamFactor"></span></th>
-              <th class="tk-sortable" onclick="tkSortBy('avgTti')" title="Bấm để sắp xếp — trung bình trên mọi lượt quét rơi vào vùng này trong khoảng ngày đã lọc">TTI trung bình <span class="tk-sort-arrow" data-key="avgTti"></span></th>
-              <th class="tk-sortable" onclick="tkSortBy('losLabel')" title="Bấm để sắp xếp — phân loại theo TTI trung bình, so với ngưỡng 6 mức LOS (A-F) đang cấu hình ở trang Admin Config">Mức LOS <span class="tk-sort-arrow" data-key="losLabel"></span></th>
-              <th>Lần cuối phát hiện</th>
-            </tr>
-          </thead>
-          <tbody id="tkTableBody"><tr><td colspan="6" class="tk-empty">Chưa có dữ liệu — chọn lớp GIS và nhấn "Làm mới"</td></tr></tbody>
+          <thead id="tkTableHead"></thead>
+          <tbody id="tkTableBody"><tr><td colspan="7" class="tk-empty">Chưa có dữ liệu — chọn lớp GIS và nhấn "Làm mới"</td></tr></tbody>
         </table>
       </div>
       <div id="tkPager" style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-top:.5rem;font-size:.78rem;color:var(--text-muted)">
@@ -281,6 +277,23 @@
       </div>
       <div id="tkTimelineStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
 
+      <div id="tkRoutesPanel" style="display:none;margin-bottom:1rem">
+        <h3 style="margin-top:0">🛣 Tuyến thành phần</h3>
+        <p class="tk-hint">TTI khu vực = tổng số phút đi / tổng số phút khi thông thoáng của các tuyến dưới đây. Bấm 1 tuyến để xem biểu đồ riêng của tuyến đó.</p>
+        <div style="overflow-x:auto">
+          <table class="tk-table">
+            <thead><tr>
+              <th>Tuyến</th><th>TTI</th><th>Mức LOS</th><th>Phút đi TB</th><th>Phút thông thoáng</th><th>Số lần ùn</th><th>Lượt đo</th>
+            </tr></thead>
+            <tbody id="tkRoutesBody"></tbody>
+          </table>
+        </div>
+        <div id="tkRouteSelectedBar" style="display:none;margin-top:.5rem;font-size:.8rem">
+          Đang xem biểu đồ riêng của tuyến <strong id="tkRouteSelectedName"></strong>
+          <button class="btn btn-secondary btn-sm" onclick="tkSelectRoute(null)" style="margin-left:.5rem">← Toàn khu vực</button>
+        </div>
+      </div>
+
       <h3 style="margin-top:0">📊 Chi tiết theo khung giờ</h3>
       <p class="tk-hint" id="tkTimelineHint"></p>
       <div style="height:220px"><canvas id="tkTimelineChart"></canvas></div>
@@ -346,10 +359,65 @@ async function loadTkLayers() {
   if (prev && layers.some(l => l.id === prev)) sel.value = prev;
 }
 
-// ── Bảng Điểm nóng theo dõi TTI ──────────────────────────────────────
+// ── Nguồn dữ liệu: Routing (chính) / Flow (phát hiện) ─────────────────
+
+function tkSource() { return document.getElementById('tkSource').value; }
+function tkIsRouting() { return tkSource() === 'routing'; }
+
+// tkFmtMin formats a duration in seconds as minutes ("4.3 phút").
+function tkFmtMin(sec) { return sec ? `${(sec / 60).toFixed(1)} phút` : '—'; }
+
+// TK_COLUMNS: the main table's columns per source. sortKey null = not sortable.
+const TK_COLUMNS = {
+  routing: [
+    { title: 'Tên khu vực' },
+    { title: 'Số tuyến', sortKey: 'routeCount', tip: 'Số tuyến TTI (Routing) đang gắn vào khu vực này — gắn ở Admin → Config → Travel time' },
+    { title: 'TTI khu vực', sortKey: 'tti', tip: 'Tổng số phút đi thực tế / tổng số phút đi khi thông thoáng của mọi tuyến trong khu vực, trên toàn khoảng ngày đã lọc' },
+    { title: 'Mức LOS', sortKey: 'losLabel', tip: 'Phân loại theo TTI khu vực, so với ngưỡng 6 mức LOS (A-F) đang cấu hình ở Admin Config' },
+    { title: 'Phút đi TB / thông thoáng', sortKey: 'avgDurationSec', tip: 'Tổng thời gian đi của các tuyến trong khu vực, trung bình mỗi chu kỳ đo' },
+    { title: 'Số lần ùn', sortKey: 'congestedCount', tip: 'Số chu kỳ đo mà TTI khu vực đạt mức ùn tối thiểu đã chọn' },
+    { title: 'Lần cuối ùn' },
+  ],
+  flow: [
+    { title: 'Tên khu vực' },
+    { title: 'Số lần xuất hiện', sortKey: 'congestedCount' },
+    { title: 'JF trung bình', sortKey: 'avgJamFactor' },
+    { title: 'TTI trung bình', sortKey: 'avgTti', tip: 'Trung bình trên mọi lượt quét Flow rơi vào vùng này trong khoảng ngày đã lọc' },
+    { title: 'Mức LOS', sortKey: 'losLabel', tip: 'Phân loại theo TTI trung bình, so với ngưỡng 6 mức LOS (A-F) đang cấu hình ở Admin Config' },
+    { title: 'Lần cuối phát hiện' },
+  ],
+};
+
+function renderTkTableHead() {
+  document.getElementById('tkTableHead').innerHTML = '<tr>' + TK_COLUMNS[tkSource()].map(c => c.sortKey
+    ? `<th class="tk-sortable" onclick="tkSortBy('${c.sortKey}')" title="Bấm để sắp xếp${c.tip ? ' — ' + escHtml(c.tip) : ''}">${c.title} <span class="tk-sort-arrow" data-key="${c.sortKey}"></span></th>`
+    : `<th${c.tip ? ` title="${escHtml(c.tip)}"` : ''}>${c.title}</th>`
+  ).join('') + '</tr>';
+}
+
+// tkSourceChange: switching source changes the table's columns, the
+// default sort, and which extra tools apply ("điểm ngoài danh sách GIS"
+// is Flow discovery only), then reloads.
+function tkSourceChange() {
+  const routing = tkIsRouting();
+  _tkSortKey = routing ? 'tti' : 'congestedCount';
+  _tkSortDir = 'desc';
+  _tkAreas = [];
+  document.getElementById('tkTableTitle').textContent = routing ? '📍 TTI theo khu vực (Routing)' : '📍 Điểm nóng theo dõi TTI (Flow)';
+  document.getElementById('tkOutsideRow').style.display = routing ? 'none' : '';
+  if (routing && document.getElementById('tkShowOutside').checked) {
+    document.getElementById('tkShowOutside').checked = false;
+    tkOutsideEnabledChange();
+  }
+  renderTkTableHead();
+  renderTkRoutesLayer();
+  loadThongKe();
+}
+
+// ── Bảng TTI theo khu vực ─────────────────────────────────────────────
 
 let _tkAreas = [];
-let _tkSortKey = 'congestedCount';
+let _tkSortKey = 'tti';
 let _tkSortDir = 'desc';
 let _tkPage = 1;
 let _tkPageSize = 20;
@@ -426,8 +494,30 @@ function renderTkTable() {
   tkRenderPager(total, totalPages, startIdx, pageRows.length);
 
   const tbody = document.getElementById('tkTableBody');
+  const cols = TK_COLUMNS[tkSource()].length;
   if (!pageRows.length) {
-    tbody.innerHTML = `<tr><td colspan="6" class="tk-empty">${total ? 'Trang này không có dữ liệu' : 'Lớp GIS này chưa có khu vực nào'}</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="${cols}" class="tk-empty">${total ? 'Trang này không có dữ liệu' : 'Lớp GIS này chưa có khu vực nào'}</td></tr>`;
+    return;
+  }
+  if (tkIsRouting()) {
+    tbody.innerHTML = pageRows.map(a => {
+      const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
+      if (!a.routeCount) {
+        return `<tr data-id="${escHtml(a.featureId)}" class="tk-area-row" title="Bấm để xem vị trí trên bản đồ">
+          <td><strong>${escHtml(a.label || '(chưa đặt tên)')}</strong></td>
+          <td colspan="${cols - 1}" style="color:var(--text-muted);font-size:.78rem">Chưa có tuyến TTI nào gắn vào khu vực này — gắn ở Admin → Config → Travel time</td>
+        </tr>`;
+      }
+      return `<tr data-id="${escHtml(a.featureId)}" class="tk-area-row" title="Bấm để xem tuyến thành phần + biểu đồ">
+        <td><strong>${escHtml(a.label || '(chưa đặt tên)')}</strong></td>
+        <td>${a.routeCount}</td>
+        <td>${a.cycleCount ? a.tti.toFixed(2) : '—'}</td>
+        <td><span class="tk-badge" style="background:${tkLosColor(a.losLabel)}">${escHtml(a.losLabel || '—')}</span></td>
+        <td style="color:var(--text-muted);white-space:nowrap">${tkFmtMin(a.avgDurationSec)} / ${tkFmtMin(a.avgBaseSec)}</td>
+        <td>${a.congestedCount} lần</td>
+        <td style="color:var(--text-muted);font-size:.76rem;white-space:nowrap">${lastSeen}</td>
+      </tr>`;
+    }).join('');
     return;
   }
   tbody.innerHTML = pageRows.map(a => {
@@ -468,18 +558,33 @@ async function loadThongKe() {
       to: range.to.toISOString(),
       minTti: document.getElementById('tkMinTti').value,
     });
-    const report = await apiFetch('/api/thong-ke/gis-stats?' + qs.toString()) || {};
+    const routing = tkIsRouting();
+    const report = await apiFetch((routing ? '/api/thong-ke/gis-routing-stats?' : '/api/thong-ke/gis-stats?') + qs.toString()) || {};
     _tkAreas = report.areas || [];
     statusEl.textContent = `✓ ${_tkAreas.length.toLocaleString('vi-VN')} khu vực trong lớp "${report.layerName || ''}"`;
-    renderTkDataQuality(report.dataQuality);
+    if (routing) renderTkRoutingSummary(); else renderTkDataQuality(report.dataQuality);
     renderTkTable();
     renderTkZonesLayer();
     renderTkRawLayer();
+    renderTkRoutesLayer();
     renderTkLegend();
-    if (document.getElementById('tkShowOutside').checked) await loadThongKeOutside();
+    if (!routing && document.getElementById('tkShowOutside').checked) await loadThongKeOutside();
   } catch (e) {
     statusEl.textContent = '✗ Lỗi: ' + e.message;
   }
+}
+
+// renderTkRoutingSummary: coverage line for the Routing source — how many
+// zones actually have routes linked, since a zone without any can't have
+// a TTI at all.
+function renderTkRoutingSummary() {
+  const el = document.getElementById('tkDataQuality');
+  const withRoutes = _tkAreas.filter(a => a.routeCount > 0).length;
+  const routes = _tkAreas.reduce((s, a) => s + (a.routeCount || 0), 0);
+  const noData = _tkAreas.filter(a => a.routeCount > 0 && !a.cycleCount).length;
+  el.textContent = `📊 ${withRoutes}/${_tkAreas.length} khu vực đã có tuyến TTI (${routes} tuyến)` +
+    (withRoutes < _tkAreas.length ? ` · ${_tkAreas.length - withRoutes} khu vực chưa gắn tuyến` : '') +
+    (noData ? ` · ${noData} khu vực chưa có lượt đo nào trong khoảng ngày đã chọn` : '');
 }
 
 function renderTkDataQuality(dq) {
@@ -586,9 +691,28 @@ async function initTkMap() {
     _tkMap.on('mouseenter', 'tk-outside-line', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
     _tkMap.on('mouseleave', 'tk-outside-line', () => { _tkMap.getCanvas().style.cursor = ''; });
 
+    // tk-routes: the Routing source's component routes, drawn through
+    // origin → waypoints → destination and colored by each route's own
+    // LOS. Clicking one opens its zone with that route's charts selected.
+    _tkMap.addSource('tk-routes', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    _tkMap.addLayer({
+      id: 'tk-routes-line', type: 'line', source: 'tk-routes',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-opacity': .9 },
+    });
+    _tkMap.on('click', 'tk-routes-line', e => {
+      const p = e.features[0].properties;
+      _tkSelectedRouteId = p.routeId;
+      const a = _tkAreas.find(x => x.featureId === p.featureId);
+      if (a) { _tkTimelineArea = a; tkShowAreaOnMap(a.featureId, e.lngLat); }
+    });
+    _tkMap.on('mouseenter', 'tk-routes-line', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
+    _tkMap.on('mouseleave', 'tk-routes-line', () => { _tkMap.getCanvas().style.cursor = ''; });
+
     renderTkZonesLayer();
     renderTkRawLayer();
     renderTkOutsideLayer();
+    renderTkRoutesLayer();
   } catch (e) {
     console.error('[thong-ke] initTkMap failed', e);
   }
@@ -659,6 +783,28 @@ function renderTkRawLayer() {
   });
   _tkMap.getSource('tk-raw-points').setData({ type: 'FeatureCollection', features: pointFeatures });
   _tkMap.getSource('tk-raw-lines').setData({ type: 'FeatureCollection', features: lineFeatures });
+}
+
+// tkRoutePath parses a route's "lat,lng" origin, "lat,lng|lat,lng"
+// waypoints and destination into one [lng,lat] path.
+function tkRoutePath(r) {
+  const pts = [r.origin, ...(r.waypoints ? r.waypoints.split('|') : []), r.destination]
+    .map(s => (s || '').split(',').map(Number)).filter(p => p.length === 2 && !isNaN(p[0]) && !isNaN(p[1]));
+  return pts.map(([lat, lng]) => [lng, lat]);
+}
+
+function renderTkRoutesLayer() {
+  if (!_tkMapLoaded) return;
+  const features = [];
+  if (tkIsRouting()) {
+    _tkAreas.forEach(a => (a.routes || []).forEach(r => {
+      const coords = tkRoutePath(r);
+      if (coords.length < 2) return;
+      features.push({ type: 'Feature', properties: { routeId: r.routeId, featureId: a.featureId, color: tkLosColor(r.losLabel) },
+        geometry: { type: 'LineString', coordinates: coords } });
+    }));
+  }
+  _tkMap.getSource('tk-routes').setData({ type: 'FeatureCollection', features });
 }
 
 // ── Điểm nóng NGOÀI danh sách GIS ────────────────────────────────────
@@ -803,7 +949,10 @@ function tkShowOutsideOnMap(key) {
 // where the user actually clicked, for a nicer-feeling popup anchor).
 function tkShowAreaOnMap(featureId, lngLat) {
   const a = _tkAreas.find(x => x.featureId === featureId);
-  if (!a || !_tkMapLoaded) return;
+  if (!a) return;
+  // The detail box (routes + charts) doesn't depend on the map — it must
+  // still open when the map couldn't load (e.g. no VietMap key).
+  if (!_tkMapLoaded) { tkLoadTimeline(a); return; }
 
   const poly = tkAreaPolygon(a);
   if (poly) {
@@ -817,18 +966,33 @@ function tkShowAreaOnMap(featureId, lngLat) {
   const anchor = lngLat || (a.kind === 'point' ? [a.lng, a.lat] : (a.line && a.line[a.kind === 'polygon' ? 0 : Math.floor(a.line.length / 2)]));
   if (!anchor) return;
   if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
-  const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
-  const html = `<div style="font-family:sans-serif;line-height:1.6;min-width:160px">
-    <div style="font-size:.85rem;font-weight:700;color:#111">${escHtml(a.label || '(chưa đặt tên)')}</div>
-    <div style="font-size:.8rem;color:#333">Số lần xuất hiện: <strong>${a.congestedCount} lần</strong></div>
-    <div style="font-size:.8rem;color:#333">TTI trung bình: <strong>${a.avgTti.toFixed(2)}</strong></div>
-    <div style="font-size:.8rem;color:#333">Mức LOS: <strong>${escHtml(a.losLabel || '—')}</strong></div>
-    <div style="font-size:.78rem;color:#666">Lần cuối phát hiện: ${lastSeen}</div>
-  </div>`;
-  _tkPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '240px' })
-    .setLngLat(anchor).setHTML(html).addTo(_tkMap);
+  _tkPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '260px' })
+    .setLngLat(anchor).setHTML(tkAreaPopupHtml(a)).addTo(_tkMap);
 
   tkLoadTimeline(a);
+}
+
+function tkAreaPopupHtml(a) {
+  const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
+  const row = (k, v) => `<div style="font-size:.8rem;color:#333">${k}: <strong>${v}</strong></div>`;
+  let body;
+  if (tkIsRouting()) {
+    body = !a.routeCount
+      ? '<div style="font-size:.8rem;color:#666">Chưa có tuyến TTI nào gắn vào khu vực này</div>'
+      : row('Số tuyến', a.routeCount) +
+        row('TTI khu vực', a.cycleCount ? a.tti.toFixed(2) : '—') +
+        row('Mức LOS', escHtml(a.losLabel || '—')) +
+        row('Phút đi TB / thông thoáng', `${tkFmtMin(a.avgDurationSec)} / ${tkFmtMin(a.avgBaseSec)}`) +
+        row('Số lần ùn', `${a.congestedCount} lần`) +
+        `<div style="font-size:.78rem;color:#666">Lần cuối ùn: ${lastSeen}</div>`;
+  } else {
+    body = row('Số lần xuất hiện', `${a.congestedCount} lần`) +
+      row('TTI trung bình', a.avgTti.toFixed(2)) +
+      row('Mức LOS', escHtml(a.losLabel || '—')) +
+      `<div style="font-size:.78rem;color:#666">Lần cuối phát hiện: ${lastSeen}</div>`;
+  }
+  return `<div style="font-family:sans-serif;line-height:1.6;min-width:170px">
+    <div style="font-size:.85rem;font-weight:700;color:#111">${escHtml(a.label || '(chưa đặt tên)')}</div>${body}</div>`;
 }
 
 // ── Chi tiết theo khung giờ + theo ngày, cho 1 khu vực đã chọn ──────────
@@ -841,6 +1005,12 @@ function tkShowAreaOnMap(featureId, lngLat) {
 let _tkTimelineChart = null;
 let _tkDayChart = null;
 let _tkCurrentTimeline = null; // last-loaded GisAreaTimeline — re-rendered locally on metric toggle, no re-fetch
+let _tkTimelineArea = null;    // area the detail box is showing
+let _tkSelectedRouteId = null; // Routing: one component route's own charts instead of the whole zone
+
+// tkReadingWord: what one "reading" is in the charts' tooltips — a Flow
+// scan, or one Routing collection cycle.
+function tkReadingWord() { return tkIsRouting() ? 'lượt đo' : 'lượt quét'; }
 
 function tkTimelineMetric() {
   const el = document.querySelector('input[name="tkTimelineMetric"]:checked');
@@ -859,7 +1029,18 @@ async function tkLoadTimeline(a) {
   const box = document.getElementById('tkTimelineBox');
   const statusEl = document.getElementById('tkTimelineStatus');
   box.style.display = '';
+  if (_tkTimelineArea !== a) _tkSelectedRouteId = null;
+  _tkTimelineArea = a;
   document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'}`;
+  renderTkRoutesPanel(a);
+  if (tkIsRouting() && !a.routeCount) {
+    statusEl.textContent = 'Khu vực này chưa có tuyến TTI nào — gắn tuyến ở Admin → Config → Travel time.';
+    document.getElementById('tkTimelineChart').parentElement.style.display = 'none';
+    document.getElementById('tkDayChart').parentElement.style.display = 'none';
+    return;
+  }
+  document.getElementById('tkTimelineChart').parentElement.style.display = '';
+  document.getElementById('tkDayChart').parentElement.style.display = '';
 
   const layerId = document.getElementById('tkLayer').value;
   const range = tkRangeOrNull();
@@ -872,7 +1053,8 @@ async function tkLoadTimeline(a) {
       from: range.from.toISOString(), to: range.to.toISOString(),
       minTti: document.getElementById('tkMinTti').value,
     });
-    const tl = await apiFetch('/api/thong-ke/gis-area-timeline?' + qs.toString());
+    if (tkIsRouting() && _tkSelectedRouteId) qs.set('routeId', _tkSelectedRouteId);
+    const tl = await apiFetch((tkIsRouting() ? '/api/thong-ke/gis-routing-timeline?' : '/api/thong-ke/gis-area-timeline?') + qs.toString());
     _tkCurrentTimeline = tl;
     renderTkTimelineChart(tl);
     renderTkDayChart(tl);
@@ -885,13 +1067,53 @@ async function tkLoadTimeline(a) {
   }
 }
 
+const TK_DIR_LABEL = { forward: 'chiều thuận', reverse: 'chiều ngược' };
+
+// renderTkRoutesPanel: the zone's component routes (Routing source only) —
+// "LOS của khu vực lấy TTI tổng hợp, nhưng khi cần vẫn có thể xem được TTI
+// các tuyến thành phần".
+function renderTkRoutesPanel(a) {
+  const panel = document.getElementById('tkRoutesPanel');
+  const routes = (tkIsRouting() && a.routes) || [];
+  panel.style.display = routes.length ? '' : 'none';
+  document.getElementById('tkRouteSelectedBar').style.display = _tkSelectedRouteId ? '' : 'none';
+  const sel = routes.find(r => r.routeId === _tkSelectedRouteId);
+  document.getElementById('tkRouteSelectedName').textContent = sel ? sel.name : '';
+  document.getElementById('tkRoutesBody').innerHTML = routes.map(r => {
+    const badges = (r.source === 'gis_auto' ? ' <span title="Tuyến do hệ thống tự tạo từ GIS" style="font-size:.68rem">🤖</span>' : '') +
+      (r.direction ? ` <span style="font-size:.72rem;color:var(--text-muted)">(${TK_DIR_LABEL[r.direction] || escHtml(r.direction)})</span>` : '');
+    const selected = r.routeId === _tkSelectedRouteId ? ' style="background:var(--surface2)"' : '';
+    return `<tr data-route-id="${escHtml(r.routeId)}" class="tk-area-row"${selected} title="Bấm để xem biểu đồ riêng của tuyến này">
+      <td><strong>${escHtml(r.name)}</strong>${badges}</td>
+      <td>${r.measureCount ? r.tti.toFixed(2) : '—'}</td>
+      <td><span class="tk-badge" style="background:${tkLosColor(r.losLabel)}">${escHtml(r.losLabel || '—')}</span></td>
+      <td style="white-space:nowrap">${tkFmtMin(r.avgDurationSec)}</td>
+      <td style="white-space:nowrap;color:var(--text-muted)">${tkFmtMin(r.avgBaseSec)}</td>
+      <td>${r.congestedCount} lần</td>
+      <td style="color:var(--text-muted)">${r.measureCount}</td>
+    </tr>`;
+  }).join('');
+}
+
+document.getElementById('tkRoutesBody').addEventListener('click', e => {
+  const row = e.target.closest('tr[data-route-id]');
+  if (row) tkSelectRoute(row.dataset.routeId);
+});
+
+// tkSelectRoute switches the charts between the whole zone (null) and one
+// component route.
+function tkSelectRoute(routeId) {
+  _tkSelectedRouteId = routeId || null;
+  if (_tkTimelineArea) tkLoadTimeline(_tkTimelineArea);
+}
+
 function renderTkTimelineChart(tl) {
   if (_tkTimelineChart) { _tkTimelineChart.destroy(); _tkTimelineChart = null; }
   document.getElementById('tkTimelineDayDetail').style.display = 'none';
 
   const isAvg = tkTimelineMetric() === 'avgTti';
   document.getElementById('tkTimelineHint').textContent = isAvg
-    ? 'TTI trung bình theo khung giờ 30 phút — tính trên MỌI lượt quét (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.'
+    ? `TTI trung bình theo khung giờ 30 phút — tính trên MỌI ${tkReadingWord()} (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.`
     : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.';
 
   const labels = tl.slots.map(s => s.label.split('-')[0]);
@@ -914,7 +1136,7 @@ function renderTkTimelineChart(tl) {
           callbacks: {
             title: items => tl.slots[items[0].dataIndex].label,
             label: c => isAvg
-              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.slots[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
+              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.slots[c.dataIndex].readingCount.toLocaleString('vi-VN')} ${tkReadingWord()})`
               : `${c.parsed.y} lần`,
           },
         },
@@ -976,7 +1198,7 @@ function renderTkDayChart(tl) {
 
   const isAvg = tkTimelineMetric() === 'avgTti';
   document.getElementById('tkDayChartHint').textContent = isAvg
-    ? 'TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI lượt quét trong ngày đó.'
+    ? `TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI ${tkReadingWord()} trong ngày đó.`
     : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn.';
 
   const labels = tl.days.map(d => tkDayLabel(d, true));
@@ -994,7 +1216,7 @@ function renderTkDayChart(tl) {
           callbacks: {
             title: items => tkDayLabel(tl.days[items[0].dataIndex], false),
             label: c => isAvg
-              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} lượt quét)`
+              ? `TTI TB: ${c.parsed.y.toFixed(2)} (${tl.days[c.dataIndex].readingCount.toLocaleString('vi-VN')} ${tkReadingWord()})`
               : `${c.parsed.y} lần`,
           },
         },
@@ -1010,6 +1232,9 @@ function renderTkDayChart(tl) {
 (async () => {
   await initApp('thong_ke');
   tkDefaultDates();
+  renderTkTableHead();
+  document.getElementById('tkTableTitle').textContent = '📍 TTI theo khu vực (Routing)';
+  document.getElementById('tkOutsideRow').style.display = 'none';
   await Promise.all([initTkMap(), loadTkLayers()]);
   if (document.getElementById('tkLayer').value) await loadThongKe();
 })();
