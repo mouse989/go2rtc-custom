@@ -21,6 +21,66 @@ func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-routing-stats", handleThongKeGisRoutingStats)
 	http.HandleFunc("/api/thong-ke/gis-routing-timeline", handleThongKeGisRoutingTimeline)
 	http.HandleFunc("/api/traffic/gis-crossing-roads", handleGisCrossingRoads)
+	http.HandleFunc("/api/thong-ke/gis-routing-legs", handleThongKeGisRoutingLegs)
+	http.HandleFunc("/api/thong-ke/gis-routing-leg-matrix", handleThongKeGisRoutingLegMatrix)
+}
+
+// handleThongKeGisRoutingLegs  GET /api/thong-ke/gis-routing-legs
+//
+//	?layerId=&featureId=(optional; omitted = whole layer, for the map)&from=&to=&minTti=
+func handleThongKeGisRoutingLegs(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	if q.Get("layerId") == "" {
+		http.Error(w, "layerId is required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	legs, err := computeGisRoutingLegs(q.Get("layerId"), q.Get("featureId"), from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if legs == nil {
+		legs = []*GisLegStat{}
+	}
+	writeJSON(w, map[string]any{"legs": legs})
+}
+
+// handleThongKeGisRoutingLegMatrix  GET /api/thong-ke/gis-routing-leg-matrix
+//
+//	?layerId=&featureId=&from=&to=&minTti=
+func handleThongKeGisRoutingLegMatrix(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	if q.Get("layerId") == "" || q.Get("featureId") == "" {
+		http.Error(w, "layerId and featureId are required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	m, err := computeGisRoutingLegMatrix(q.Get("layerId"), q.Get("featureId"), from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if m.Legs == nil {
+		m.Legs = []GisLegMatrixRow{}
+	}
+	writeJSON(w, m)
 }
 
 // handleThongKeGisRoutingStats  GET /api/thong-ke/gis-routing-stats
@@ -54,7 +114,7 @@ func handleThongKeGisRoutingStats(w http.ResponseWriter, r *http.Request) {
 
 // handleThongKeGisRoutingTimeline  GET /api/thong-ke/gis-routing-timeline
 //
-//	?layerId=&featureId=&routeId=(optional)&from=RFC3339&to=RFC3339&minTti=
+//	?layerId=&featureId=&routeId=(optional)&legIndex=(optional, needs routeId)&from=RFC3339&to=RFC3339&minTti=
 func handleThongKeGisRoutingTimeline(w http.ResponseWriter, r *http.Request) {
 	if !thongKeGet(w, r) {
 		return
@@ -71,7 +131,14 @@ func handleThongKeGisRoutingTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
-	tl, err := computeGisRoutingTimeline(layerID, featureID, q.Get("routeId"), from, to, minTTI)
+	legIndex := -1
+	if v := q.Get("legIndex"); v != "" {
+		if legIndex, err = strconv.Atoi(v); err != nil || legIndex < 0 {
+			http.Error(w, "invalid legIndex", http.StatusBadRequest)
+			return
+		}
+	}
+	tl, err := computeGisRoutingTimeline(layerID, featureID, q.Get("routeId"), legIndex, from, to, minTTI)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

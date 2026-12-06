@@ -277,13 +277,14 @@ func computeGisRoutingStats(layerID string, from, to time.Time, minTTI float64) 
 }
 
 // computeGisRoutingTimeline is computeGisAreaTimeline's Routing
-// counterpart: the same 48-slot time-of-day + per-day breakdown, but each
-// "reading" is one collection cycle, its TTI = Σ duration / Σ base of the
-// zone's routes in that cycle (or just routeID's own, when routeID is set
-// — "khi cần vẫn có thể xem được TTI các tuyến thành phần"). A slot's
-// AvgTTI is likewise Σ duration / Σ base over every cycle in it; Count is
-// how many cycles reached minTTI.
-func computeGisRoutingTimeline(layerID, featureID, routeID string, from, to time.Time, minTTI float64) (*GisAreaTimeline, error) {
+// counterpart: the same 48-slot time-of-day + per-day breakdown, where a
+// "reading" is one collection cycle with TTI = Σ duration / Σ base of the
+// zone's routes in that cycle — or just routeID's own when routeID is set
+// ("khi cần vẫn có thể xem được TTI các tuyến thành phần"), or one leg
+// ("chặng") of routeID when legIndex >= 0 (each leg measurement is then a
+// reading). A slot's AvgTTI is likewise Σ duration / Σ base over every
+// reading in it; Count is how many readings reached minTTI.
+func computeGisRoutingTimeline(layerID, featureID, routeID string, legIndex int, from, to time.Time, minTTI float64) (*GisAreaTimeline, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
 	}
@@ -297,18 +298,22 @@ func computeGisRoutingTimeline(layerID, featureID, routeID string, from, to time
 	if minTTI <= 0 {
 		minTTI = defaultHotspotMinTTI
 	}
+	if legIndex >= 0 && routeID == "" {
+		return nil, fmt.Errorf("routeId is required with legIndex")
+	}
 
 	label := feature.Label
 	routeIDs := map[string]bool{}
+	var route *traveltime.Route
 	for _, r := range zoneRoutes(layerID)[featureID] {
 		if routeID == "" || r.ID == routeID {
 			routeIDs[r.ID] = true
 			if routeID != "" {
-				label = r.Name
+				label, route = r.Name, r
 			}
 		}
 	}
-	if routeID != "" && !routeIDs[routeID] {
+	if routeID != "" && route == nil {
 		return nil, fmt.Errorf("route %s is not linked to this zone", routeID)
 	}
 
@@ -322,82 +327,41 @@ func computeGisRoutingTimeline(layerID, featureID, routeID string, from, to time
 	}
 	tl.Days = gisAreaTimelineEmptyDays(from, to)
 
-	ms, err := readRoutingMeasurements(from, to, routeIDs)
-	if err != nil {
-		return nil, err
-	}
-	type cycleAgg struct {
-		dur, base float64
-		at        time.Time
-	}
-	cycles := map[string]*cycleAgg{}
-	for _, m := range ms {
-		c := cycles[m.cycle]
-		if c == nil {
-			c = &cycleAgg{at: m.at}
-			cycles[m.cycle] = c
+	var readings []ratioReading
+	if legIndex >= 0 {
+		pts := routeLegPoints(route)
+		if legIndex >= len(pts)-1 {
+			return nil, fmt.Errorf("route %s has no leg %d", routeID, legIndex)
 		}
-		c.dur += m.durSec
-		c.base += m.baseSec
-	}
-
-	dayIndex := make(map[string]int, len(tl.Days))
-	for i, d := range tl.Days {
-		dayIndex[d.Date] = i
-	}
-	var slotDur, slotBase [48]float64
-	dayDur := make([]float64, len(tl.Days))
-	dayBase := make([]float64, len(tl.Days))
-	dayCounts := make([]map[string]int, 48)
-
-	for _, c := range cycles {
-		local := c.at.In(vnLocation)
-		slot := local.Hour()*2 + local.Minute()/30
-		dateStr := local.Format("2006-01-02")
-		di, inRange := dayIndex[dateStr]
-
-		tl.Slots[slot].ReadingCount++
-		slotDur[slot] += c.dur
-		slotBase[slot] += c.base
-		if inRange {
-			tl.Days[di].ReadingCount++
-			dayDur[di] += c.dur
-			dayBase[di] += c.base
+		tl.Label = fmt.Sprintf("%s — chặng %d/%d", route.Name, legIndex+1, len(pts)-1)
+		legs, err := traveltime.QueryLegReadings([]string{routeID}, from, to)
+		if err != nil {
+			return nil, err
 		}
-		if ratioTTI(c.dur, c.base) < minTTI {
-			continue
-		}
-		tl.Slots[slot].Count++
-		if dayCounts[slot] == nil {
-			dayCounts[slot] = map[string]int{}
-		}
-		dayCounts[slot][dateStr]++
-		if inRange {
-			tl.Days[di].Count++
-		}
-	}
-
-	for i := range tl.Slots {
-		tl.Slots[i].AvgTTI = ratioTTI(slotDur[i], slotBase[i])
-		counts := dayCounts[i]
-		if len(counts) == 0 {
-			continue
-		}
-		dates := make([]string, 0, len(counts))
-		for d := range counts {
-			dates = append(dates, d)
-		}
-		sort.Strings(dates)
-		for _, d := range dates {
-			weekday := ""
-			if t, err := time.ParseInLocation("2006-01-02", d, vnLocation); err == nil {
-				weekday = weekdayNamesVI[t.Weekday()]
+		for _, l := range legs {
+			if l.LegIndex == legIndex && legMatchesRoute(l.LegKey, pts) {
+				readings = append(readings, ratioReading{at: l.At, dur: float64(l.DurationSec), base: float64(l.BaseSec)})
 			}
-			tl.Slots[i].ByDay = append(tl.Slots[i].ByDay, GisAreaTimelineDayCount{Date: d, Weekday: weekday, Count: counts[d]})
+		}
+	} else {
+		ms, err := readRoutingMeasurements(from, to, routeIDs)
+		if err != nil {
+			return nil, err
+		}
+		cycles := map[string]*ratioReading{}
+		for _, m := range ms {
+			c := cycles[m.cycle]
+			if c == nil {
+				c = &ratioReading{at: m.at}
+				cycles[m.cycle] = c
+			}
+			c.dur += m.durSec
+			c.base += m.baseSec
+		}
+		for _, c := range cycles {
+			readings = append(readings, *c)
 		}
 	}
-	for i := range tl.Days {
-		tl.Days[i].AvgTTI = ratioTTI(dayDur[i], dayBase[i])
-	}
+	fillRatioTimeline(tl, readings, minTTI)
 	return tl, nil
 }

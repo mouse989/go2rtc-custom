@@ -36,6 +36,16 @@
 .tk-empty { color:var(--text-muted); font-size:.82rem; text-align:center; padding:1.5rem 0; }
 #tkMap { height:60vh; min-height:420px; border-radius:10px; overflow:hidden; background:var(--surface2); }
 .tk-legend { display:flex; gap:.7rem; flex-wrap:wrap; font-size:.74rem; color:var(--text-muted); margin-top:.5rem; }
+.tk-heat-wrap { overflow-x:auto; margin-bottom:.8rem; }
+.tk-heat { border-collapse:separate; border-spacing:1px; font-size:.7rem; width:auto !important; }
+.tk-heat th { font-weight:500; color:var(--text-muted); padding:0 6px 0 2px; white-space:nowrap; text-align:left; text-transform:none; letter-spacing:0; font-size:.7rem; background:none; border:none; }
+.tk-heat th.tk-heat-col { font-size:.62rem; text-align:center; min-width:13px; padding:0; }
+.tk-heat td.tk-heat-cell { width:13px; min-width:13px; height:15px; border-radius:2px; padding:0; }
+.tk-heat td.tk-heat-empty { background:rgba(156,163,175,.18); }
+.tk-heat tr.tk-heat-row { cursor:pointer; }
+.tk-heat tr.tk-heat-row:hover th, .tk-heat tr.tk-heat-sel th { color:var(--text); font-weight:700; }
+.tk-heat tr.tk-heat-sel td.tk-heat-cell { outline:1px solid var(--text); }
+.tk-leg-label { font:600 11px/1 sans-serif; color:#111; background:#fff; border:2px solid; border-radius:9px; padding:2px 5px; white-space:nowrap; pointer-events:none; box-shadow:0 1px 3px rgba(0,0,0,.25); }
 .tk-legend span.sw { display:inline-block; width:.7rem; height:.7rem; border-radius:3px; margin-right:.25rem; vertical-align:middle; }
 </style>
 </head>
@@ -177,6 +187,13 @@
         </select>
         <button class="btn btn-secondary" id="tkRefreshBtn" onclick="loadThongKe()">↻ Làm mới</button>
       </div>
+      <div class="tk-row" id="tkLegModeRow">
+        <label style="display:inline-flex;align-items:center;gap:.35rem;white-space:normal;color:var(--text)" title="Mỗi tuyến được đo theo từng chặng (điểm đầu → điểm giữ → … → điểm cuối). Bật để xem TTI trung bình của RIÊNG từng chặng trên bản đồ, cùng bảng/ma trận và biểu đồ theo giờ, theo ngày của từng chặng — thay vì chỉ trung bình cả tuyến.">
+          <input type="checkbox" id="tkLegMode" onchange="tkLegModeChange()">
+          🧩 Phân tích từng chặng
+        </label>
+        <span id="tkLegStatus" style="font-size:.76rem;color:var(--text-muted)"></span>
+      </div>
       <div id="tkStatus" style="font-size:.78rem;color:var(--text-muted)"></div>
       <div id="tkDataQuality" style="font-size:.76rem;color:var(--text-muted);margin-top:.3rem"></div>
 
@@ -295,6 +312,29 @@
         </div>
       </div>
 
+      <div id="tkLegsPanel" style="display:none;margin-bottom:1rem">
+        <h3 style="margin-top:0">🧩 Từng chặng</h3>
+        <p class="tk-hint" id="tkLegsHint"></p>
+        <div id="tkLegsStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.4rem"></div>
+        <div style="overflow-x:auto;max-height:360px;overflow-y:auto;margin-bottom:.8rem">
+          <table class="tk-table">
+            <thead><tr>
+              <th>Tuyến</th><th>Chặng</th><th>Dài</th><th>TTI</th><th>Mức LOS</th><th>Phút đi TB</th><th>Phút thông thoáng</th><th>Số lần ùn</th><th>Lượt đo</th>
+            </tr></thead>
+            <tbody id="tkLegsBody"></tbody>
+          </table>
+        </div>
+        <div style="font-size:.78rem;font-weight:700;margin-bottom:.3rem">Chặng × khung giờ (TTI trung bình)</div>
+        <div class="tk-heat-wrap" id="tkLegSlotHeat"></div>
+        <div style="font-size:.78rem;font-weight:700;margin-bottom:.3rem">Chặng × ngày (TTI trung bình)</div>
+        <div class="tk-heat-wrap" id="tkLegDayHeat"></div>
+        <div class="tk-legend" id="tkLegHeatLegend" style="margin-top:0"></div>
+        <div id="tkLegSelectedBar" style="display:none;margin-top:.6rem;font-size:.8rem">
+          Đang xem biểu đồ riêng của <strong id="tkLegSelectedName"></strong>
+          <button class="btn btn-secondary btn-sm" onclick="tkSelectLeg(null)" style="margin-left:.5rem">← Bỏ chọn chặng</button>
+        </div>
+      </div>
+
       <h3 style="margin-top:0">📊 Chi tiết theo khung giờ</h3>
       <p class="tk-hint" id="tkTimelineHint"></p>
       <div style="height:220px"><canvas id="tkTimelineChart"></canvas></div>
@@ -408,6 +448,8 @@ function tkSourceChange() {
   _tkAreas = [];
   document.getElementById('tkTableTitle').textContent = routing ? '📍 TTI theo khu vực (Routing)' : '📍 Điểm nóng theo dõi TTI (Flow)';
   document.getElementById('tkOutsideRow').style.display = routing ? 'none' : '';
+  document.getElementById('tkLegModeRow').style.display = routing ? '' : 'none';
+  if (!routing) document.getElementById('tkLegStatus').textContent = '';
   if (routing && document.getElementById('tkShowOutside').checked) {
     document.getElementById('tkShowOutside').checked = false;
     tkOutsideEnabledChange();
@@ -646,6 +688,9 @@ async function loadThongKe() {
     const routing = tkIsRouting();
     const report = await apiFetch((routing ? '/api/thong-ke/gis-routing-stats?' : '/api/thong-ke/gis-stats?') + qs.toString()) || {};
     _tkAreas = report.areas || [];
+    _tkLegMatrix = null;
+    _tkLegsKey = '';
+    if (tkLegMode()) await loadTkLegs();
     statusEl.textContent = `✓ ${_tkAreas.length.toLocaleString('vi-VN')} khu vực trong lớp "${report.layerName || ''}"`;
     if (routing) renderTkRoutingSummary(); else renderTkDataQuality(report.dataQuality);
     renderTkTable();
@@ -801,6 +846,28 @@ async function initTkMap() {
     _tkMap.on('mouseenter', 'tk-routes-line', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
     _tkMap.on('mouseleave', 'tk-routes-line', () => { _tkMap.getCanvas().style.cursor = ''; });
 
+    // tk-legs: "🧩 Phân tích từng chặng" — each leg colored by its own TTI.
+    _tkMap.addSource('tk-legs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    _tkMap.addLayer({
+      id: 'tk-legs-sel', type: 'line', source: 'tk-legs', filter: ['==', ['get', 'routeId'], ''],
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#111827', 'line-width': 10, 'line-opacity': .55 },
+    });
+    _tkMap.addLayer({
+      id: 'tk-legs-line', type: 'line', source: 'tk-legs',
+      layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: { 'line-color': ['get', 'color'], 'line-width': 5, 'line-opacity': .95 },
+    });
+    _tkMap.addSource('tk-leg-points', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    _tkMap.addLayer({
+      id: 'tk-leg-points-layer', type: 'circle', source: 'tk-leg-points', minzoom: 13,
+      paint: { 'circle-radius': 3.5, 'circle-color': '#fff', 'circle-stroke-width': 1.5, 'circle-stroke-color': '#374151' },
+    });
+    _tkMap.on('click', 'tk-legs-line', tkOnLegClick);
+    _tkMap.on('mouseenter', 'tk-legs-line', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
+    _tkMap.on('mouseleave', 'tk-legs-line', () => { _tkMap.getCanvas().style.cursor = ''; });
+    _tkMap.on('moveend', () => { if (tkLegMode()) tkRenderLegLabels(); });
+
     renderTkZonesLayer();
     renderTkRawLayer();
     renderTkOutsideLayer();
@@ -925,6 +992,7 @@ function tkSetRoutesData() {
     }));
   }
   _tkMap.getSource('tk-routes').setData({ type: 'FeatureCollection', features });
+  tkSetLegsData();
 }
 
 // renderTkRoutesLayer draws immediately (cached road geometry, straight
@@ -954,6 +1022,327 @@ async function renderTkRoutesLayer() {
   };
   await Promise.all(Array.from({ length: Math.min(4, pending.length) }, worker));
   if (gen === _tkRoutesRenderGen) tkSetRoutesData();
+}
+
+// ── Phân tích từng chặng (Routing) ────────────────────────────────────
+// Each route is measured leg by leg (origin → waypoint 1 → … →
+// destination, one routing call per leg). With "🧩 Phân tích từng chặng"
+// ticked, the map colors every leg by ITS OWN average TTI (Σ phút đi /
+// Σ phút thông thoáng of that leg only) instead of the whole route's,
+// and the detail box adds the zone's legs table, "chặng × khung giờ" /
+// "chặng × ngày" heatmaps and per-leg charts.
+let _tkLegs = [];          // GisLegStat[] for the whole layer (map)
+let _tkLegsKey = '';       // query the legs were loaded for
+let _tkLegMatrix = null;   // GisLegMatrix of the open zone
+let _tkLegMatrixKey = '';
+let _tkSelectedLeg = null; // {routeId, legIndex} — that leg's own charts
+let _tkLegLabelMarkers = [];
+let _tkLegFeatures = [];   // the drawn tk-legs features (for the TTI labels)
+const TK_LEG_LABEL_MINZOOM = 14;
+
+function tkLegMode() { return tkIsRouting() && document.getElementById('tkLegMode').checked; }
+function tkLegKey(routeId, legIndex) { return `${routeId}#${legIndex}`; }
+function tkLegName(l) { return `chặng ${l.legIndex + 1}/${l.legCount}`; }
+function tkFmtLen(m) { return m ? (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`) : '—'; }
+
+function tkLegQuery(extra) {
+  const range = tkRangeOrNull();
+  const layerId = document.getElementById('tkLayer').value;
+  if (!range || !layerId) return null;
+  return new URLSearchParams(Object.assign({
+    layerId, from: range.from.toISOString(), to: range.to.toISOString(),
+    minTti: document.getElementById('tkMinTti').value,
+  }, extra || {}));
+}
+
+async function loadTkLegs() {
+  const statusEl = document.getElementById('tkLegStatus');
+  const qs = tkLegQuery();
+  if (!qs) return;
+  if (_tkLegsKey === qs.toString()) return;
+  statusEl.textContent = 'Đang tải TTI từng chặng...';
+  try {
+    const res = await apiFetch('/api/thong-ke/gis-routing-legs?' + qs.toString());
+    _tkLegs = (res && res.legs) || [];
+    _tkLegsKey = qs.toString();
+    const measured = _tkLegs.filter(l => l.measureCount).length;
+    statusEl.textContent = _tkLegs.length
+      ? `✓ ${_tkLegs.length.toLocaleString('vi-VN')} chặng (${measured.toLocaleString('vi-VN')} chặng có dữ liệu đo trong khoảng này)`
+      : 'Lớp này chưa có tuyến TTI nào để chia chặng';
+  } catch (e) {
+    _tkLegs = [];
+    _tkLegsKey = '';
+    statusEl.textContent = '✗ Lỗi tải chặng: ' + e.message;
+  }
+}
+
+async function tkLegModeChange() {
+  try { localStorage.setItem('tk_leg_mode', document.getElementById('tkLegMode').checked ? '1' : ''); } catch (_) { /* ignore */ }
+  if (!tkLegMode()) {
+    _tkSelectedLeg = null;
+    document.getElementById('tkLegStatus').textContent = '';
+  } else {
+    // per-leg analysis is about each leg's TTI — show the TTI charts
+    const avg = document.querySelector('input[name="tkTimelineMetric"][value="avgTti"]');
+    if (avg && !avg.checked) { avg.checked = true; tkTimelineMetricChange(); }
+    await loadTkLegs();
+  }
+  if (_tkMapLoaded) tkSetRoutesData();
+  if (_tkTimelineArea && document.getElementById('tkTimelineBox').style.display !== 'none') tkLoadTimeline(_tkTimelineArea);
+}
+
+// tkRouteById: the route objects (with their points) the zone report
+// already carries, keyed by route id.
+function tkRouteById() {
+  const m = {};
+  _tkAreas.forEach(a => (a.routes || []).forEach(r => { m[r.routeId] = r; }));
+  return m;
+}
+
+// tkSplitLine cuts a road polyline [[lng,lat],...] at the route's own
+// interior points (waypoints, in order), each projected onto the nearest
+// segment at or after the previous cut — so a leg's piece follows the
+// real road between its two points. Returns n+1 pieces for n cut points,
+// or null when the geometry is unusable.
+function tkSplitLine(coords, cuts) {
+  if (!Array.isArray(coords) || coords.length < 2) return null;
+  const k = Math.cos(((coords[0][1] || 0) * Math.PI) / 180);
+  const proj = (p, a, b) => {
+    const ax = a[0] * k, ay = a[1], bx = b[0] * k, by = b[1], px = p[0] * k, py = p[1];
+    const dx = bx - ax, dy = by - ay, len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const qx = ax + t * dx, qy = ay + t * dy;
+    return { t, d2: (px - qx) ** 2 + (py - qy) ** 2, pt: [a[0] + t * (b[0] - a[0]), a[1] + t * (b[1] - a[1])] };
+  };
+  const pieces = [];
+  let seg = 0, start = coords[0], startT = 0;
+  for (const c of cuts) {
+    let best = null;
+    for (let i = seg; i < coords.length - 1; i++) {
+      const r = proj(c, coords[i], coords[i + 1]);
+      if (i === seg && r.t < startT) continue; // never step back on the current segment
+      if (!best || r.d2 < best.d2) best = { i, ...r };
+    }
+    if (!best) return null;
+    const piece = [start];
+    for (let i = seg + 1; i <= best.i; i++) piece.push(coords[i]);
+    piece.push(best.pt);
+    pieces.push(piece);
+    seg = best.i; start = best.pt; startT = best.t;
+  }
+  const last = [start];
+  for (let i = seg + 1; i < coords.length; i++) last.push(coords[i]);
+  if (last.length === 1) last.push(coords[coords.length - 1]);
+  pieces.push(last);
+  return pieces;
+}
+
+const _tkLegGeomCache = {}; // route geom key → pieces[] (only from real road geometry)
+
+function tkLegCoords(l, route) {
+  const straight = [[l.fromLng, l.fromLat], [l.toLng, l.toLat]];
+  if (!route) return straight;
+  const key = tkRouteGeomKey(route);
+  const g = _tkRouteGeomCache[key];
+  if (!Array.isArray(g)) return straight;
+  if (!(key in _tkLegGeomCache)) {
+    const pts = tkRoutePath(route);
+    _tkLegGeomCache[key] = pts.length >= 2 ? tkSplitLine(g, pts.slice(1, -1)) : null;
+  }
+  const pieces = _tkLegGeomCache[key];
+  return pieces && pieces.length === l.legCount && pieces[l.legIndex] ? pieces[l.legIndex] : straight;
+}
+
+function tkSetLegsData() {
+  const features = [], points = [];
+  if (tkLegMode()) {
+    const routes = tkRouteById();
+    const seen = new Set();
+    _tkLegs.forEach(l => {
+      const key = tkLegKey(l.routeId, l.legIndex);
+      if (seen.has(key)) return; // a route linked to several zones: draw its legs once
+      seen.add(key);
+      const coords = tkLegCoords(l, routes[l.routeId]);
+      features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: coords },
+        properties: { routeId: l.routeId, legIndex: l.legIndex, featureId: l.featureId, color: tkLosColor(l.losLabel) } });
+      points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: coords[0] }, properties: {} });
+      if (l.legIndex === l.legCount - 1) points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: coords[coords.length - 1] }, properties: {} });
+    });
+  }
+  _tkLegFeatures = features;
+  _tkMap.getSource('tk-legs').setData({ type: 'FeatureCollection', features });
+  _tkMap.getSource('tk-leg-points').setData({ type: 'FeatureCollection', features: points });
+  _tkMap.setLayoutProperty('tk-routes-line', 'visibility', tkLegMode() ? 'none' : 'visible');
+  tkUpdateLegHighlight();
+  tkRenderLegLabels();
+}
+
+function tkUpdateLegHighlight() {
+  if (!_tkMapLoaded) return;
+  const s = _tkSelectedLeg;
+  _tkMap.setFilter('tk-legs-sel', s && tkLegMode()
+    ? ['all', ['==', ['get', 'routeId'], s.routeId], ['==', ['get', 'legIndex'], s.legIndex]]
+    : ['==', ['get', 'routeId'], '']);
+}
+
+// tkRenderLegLabels: a "TTI" pill at the middle of every visible measured
+// leg once zoomed in (HTML markers — no dependency on the map style's
+// glyph fonts).
+function tkRenderLegLabels() {
+  _tkLegLabelMarkers.forEach(m => m.remove());
+  _tkLegLabelMarkers = [];
+  if (!_tkMapLoaded || !tkLegMode() || _tkMap.getZoom() < TK_LEG_LABEL_MINZOOM) return;
+  const bounds = _tkMap.getBounds();
+  const byKey = {};
+  _tkLegs.forEach(l => { byKey[tkLegKey(l.routeId, l.legIndex)] = l; });
+  for (const f of _tkLegFeatures) {
+    const l = byKey[tkLegKey(f.properties.routeId, f.properties.legIndex)];
+    if (!l || !l.measureCount) continue;
+    let mid;
+    try { mid = turf.along(turf.lineString(f.geometry.coordinates), turf.length(turf.lineString(f.geometry.coordinates)) / 2).geometry.coordinates; }
+    catch (_) { mid = f.geometry.coordinates[0]; }
+    if (!bounds.contains(mid)) continue;
+    const el = document.createElement('div');
+    el.className = 'tk-leg-label';
+    el.style.borderColor = tkLosColor(l.losLabel);
+    el.textContent = l.tti.toFixed(2);
+    _tkLegLabelMarkers.push(new vietmapgl.Marker({ element: el }).setLngLat(mid).addTo(_tkMap));
+    if (_tkLegLabelMarkers.length >= 300) break;
+  }
+}
+
+function tkLegPopupHtml(l) {
+  const row = (k, v) => `<div style="font-size:.8rem;color:#333">${k}: <strong>${v}</strong></div>`;
+  return `<div style="font-family:sans-serif;line-height:1.6;min-width:180px">
+    <div style="font-size:.85rem;font-weight:700;color:#111">${escHtml(l.routeName)}</div>
+    <div style="font-size:.78rem;color:#666">${escHtml(tkLegName(l))} · ${tkFmtLen(l.lengthM)}</div>
+    ${l.measureCount
+      ? row('TTI chặng', l.tti.toFixed(2)) + row('Mức LOS', escHtml(l.losLabel || '—')) +
+        row('Phút đi TB / thông thoáng', `${tkFmtMin(l.avgDurationSec)} / ${tkFmtMin(l.avgBaseSec)}`) +
+        row('Số lần ùn', `${l.congestedCount} / ${l.measureCount} lượt đo`)
+      : '<div style="font-size:.8rem;color:#666">Chưa có lượt đo nào của chặng này trong khoảng đã chọn</div>'}
+  </div>`;
+}
+
+function tkOnLegClick(e) {
+  const p = e.features[0].properties;
+  const l = _tkLegs.find(x => x.routeId === p.routeId && x.legIndex === Number(p.legIndex));
+  const a = _tkAreas.find(x => x.featureId === p.featureId);
+  if (!l || !a) return;
+  _tkTimelineArea = a;
+  _tkSelectedRouteId = l.routeId;
+  _tkSelectedLeg = { routeId: l.routeId, legIndex: l.legIndex };
+  tkShowAreaOnMap(a.featureId, e.lngLat, tkLegPopupHtml(l));
+}
+
+// ── Detail box: the zone's legs (table + heatmaps) ───────────────────
+
+async function tkLoadLegMatrix(a) {
+  const statusEl = document.getElementById('tkLegsStatus');
+  const qs = tkLegQuery({ featureId: a.featureId });
+  if (!qs) return;
+  if (_tkLegMatrix && _tkLegMatrixKey === qs.toString()) { renderTkLegsPanel(); return; }
+  statusEl.textContent = 'Đang tải dữ liệu từng chặng...';
+  try {
+    _tkLegMatrix = await apiFetch('/api/thong-ke/gis-routing-leg-matrix?' + qs.toString());
+    _tkLegMatrixKey = qs.toString();
+    statusEl.textContent = '';
+  } catch (e) {
+    _tkLegMatrix = null;
+    _tkLegMatrixKey = '';
+    statusEl.textContent = '✗ Lỗi: ' + e.message;
+  }
+  renderTkLegsPanel();
+}
+
+function tkVisibleMatrixLegs() {
+  const legs = (_tkLegMatrix && _tkLegMatrix.legs) || [];
+  return _tkSelectedRouteId ? legs.filter(l => l.routeId === _tkSelectedRouteId) : legs;
+}
+
+function tkHeatCell(tti, n, title) {
+  if (!n) return `<td class="tk-heat-cell tk-heat-empty" title="${escHtml(title)} · không có dữ liệu"></td>`;
+  const lv = tkClassifyLOS(tti);
+  return `<td class="tk-heat-cell" style="background:${lv.color}" title="${escHtml(`${title} · TTI ${tti.toFixed(2)} (LOS ${lv.label}) · ${n} lượt đo`)}"></td>`;
+}
+
+function tkHeatRowHead(l, multiRoute) {
+  const name = multiRoute ? `${l.routeName} · ${tkLegName(l)}` : tkLegName(l);
+  return `<th title="${escHtml(`${l.routeName} — ${tkLegName(l)}`)}" style="max-width:220px;overflow:hidden;text-overflow:ellipsis">${escHtml(name)}</th>`;
+}
+
+function renderTkLegsPanel() {
+  const panel = document.getElementById('tkLegsPanel');
+  panel.style.display = tkLegMode() ? '' : 'none';
+  if (!tkLegMode()) return;
+  const legs = tkVisibleMatrixLegs();
+  const route = _tkSelectedRouteId && (_tkTimelineArea?.routes || []).find(r => r.routeId === _tkSelectedRouteId);
+  document.getElementById('tkLegsHint').textContent = (route ? `Các chặng của tuyến "${route.name}". ` : 'Các chặng của mọi tuyến trong khu vực. ') +
+    'TTI chặng = tổng phút đi / tổng phút thông thoáng của RIÊNG chặng đó. Ma trận tô màu theo mức LOS (ô xám = không có lượt đo). Bấm 1 chặng (ở bảng, ma trận hoặc bản đồ) để xem biểu đồ theo giờ, theo ngày của riêng chặng đó.';
+  const sel = _tkSelectedLeg;
+  const isSel = l => sel && sel.routeId === l.routeId && sel.legIndex === l.legIndex;
+
+  document.getElementById('tkLegsBody').innerHTML = legs.length ? legs.map(l => `
+    <tr data-leg="${escHtml(tkLegKey(l.routeId, l.legIndex))}" class="tk-area-row"${isSel(l) ? ' style="background:var(--surface2)"' : ''} title="Bấm để xem biểu đồ riêng của chặng này">
+      <td>${escHtml(l.routeName)}${l.source === 'gis_auto' ? ' <span style="font-size:.68rem" title="Tuyến do hệ thống tự tạo từ GIS">🤖</span>' : ''}</td>
+      <td style="white-space:nowrap">${l.legIndex + 1}/${l.legCount}</td>
+      <td style="white-space:nowrap;color:var(--text-muted)">${tkFmtLen(l.lengthM)}</td>
+      <td>${l.measureCount ? l.tti.toFixed(2) : '—'}</td>
+      <td><span class="tk-badge" style="background:${tkLosColor(l.losLabel)}">${escHtml(l.losLabel || '—')}</span></td>
+      <td style="white-space:nowrap">${tkFmtMin(l.avgDurationSec)}</td>
+      <td style="white-space:nowrap;color:var(--text-muted)">${tkFmtMin(l.avgBaseSec)}</td>
+      <td>${l.congestedCount} lần</td>
+      <td style="color:var(--text-muted)">${l.measureCount}</td>
+    </tr>`).join('') : `<tr><td colspan="9" class="tk-empty">${_tkLegMatrix ? 'Không có chặng nào' : ''}</td></tr>`;
+
+  const m = _tkLegMatrix;
+  const slotEl = document.getElementById('tkLegSlotHeat');
+  const dayEl = document.getElementById('tkLegDayHeat');
+  if (!m || !legs.length) { slotEl.innerHTML = ''; dayEl.innerHTML = ''; }
+  else {
+    const multiRoute = new Set(legs.map(l => l.routeId)).size > 1;
+    const rowAttrs = l => `class="tk-heat-row${isSel(l) ? ' tk-heat-sel' : ''}" data-leg="${escHtml(tkLegKey(l.routeId, l.legIndex))}"`;
+    const slotHead = m.slotLabels.map((lb, i) => `<th class="tk-heat-col">${i % 2 === 0 ? String(i / 2) : ''}</th>`).join('');
+    slotEl.innerHTML = `<table class="tk-heat"><thead><tr><th>Chặng \\ giờ</th>${slotHead}</tr></thead><tbody>${
+      legs.map(l => `<tr ${rowAttrs(l)}>${tkHeatRowHead(l, multiRoute)}${
+        l.slotTti.map((v, i) => tkHeatCell(v, l.slotReadings[i], `${tkLegName(l)} · ${m.slotLabels[i]}`)).join('')}</tr>`).join('')
+    }</tbody></table>`;
+    const dayHead = m.days.map(d => `<th class="tk-heat-col" title="${escHtml(tkDayLabel(d, false))}">${d.date.slice(8)}</th>`).join('');
+    dayEl.innerHTML = `<table class="tk-heat"><thead><tr><th>Chặng \\ ngày</th>${dayHead}</tr></thead><tbody>${
+      legs.map(l => `<tr ${rowAttrs(l)}>${tkHeatRowHead(l, multiRoute)}${
+        l.dayTti.map((v, i) => tkHeatCell(v, l.dayReadings[i], `${tkLegName(l)} · ${tkDayLabel(m.days[i], false)}`)).join('')}</tr>`).join('')
+    }</tbody></table>`;
+  }
+  document.getElementById('tkLegHeatLegend').innerHTML = tkLosLegendHtml(true);
+
+  const selLeg = sel && legs.find(isSel);
+  document.getElementById('tkLegSelectedBar').style.display = selLeg ? '' : 'none';
+  document.getElementById('tkLegSelectedName').textContent = selLeg ? `${tkLegName(selLeg)} — tuyến ${selLeg.routeName}` : '';
+}
+
+for (const id of ['tkLegsBody', 'tkLegSlotHeat', 'tkLegDayHeat']) {
+  document.getElementById(id).addEventListener('click', e => {
+    const row = e.target.closest('[data-leg]');
+    if (!row) return;
+    const [routeId, idx] = [row.dataset.leg.slice(0, row.dataset.leg.lastIndexOf('#')), Number(row.dataset.leg.slice(row.dataset.leg.lastIndexOf('#') + 1))];
+    tkSelectLeg({ routeId, legIndex: idx });
+  });
+}
+
+// tkSelectLeg switches the charts to one leg (null = back to the selected
+// route, or the whole zone).
+function tkSelectLeg(leg) {
+  _tkSelectedLeg = leg || null;
+  tkUpdateLegHighlight();
+  const f = leg && _tkMapLoaded && _tkLegFeatures.find(x => x.properties.routeId === leg.routeId && x.properties.legIndex === leg.legIndex);
+  if (f) {
+    try {
+      const b = turf.bbox(f);
+      _tkMap.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 120, maxZoom: 17, duration: 600 });
+    } catch (_) { /* ignore */ }
+  }
+  if (_tkTimelineArea) tkLoadTimeline(_tkTimelineArea);
 }
 
 // ── Điểm nóng NGOÀI danh sách GIS ────────────────────────────────────
@@ -1107,7 +1496,7 @@ function tkShowOutsideOnMap(key) {
 // stats — called from a table row click (no lngLat — uses the zone's own
 // center/first line point) or a map click on the zone itself (lngLat is
 // where the user actually clicked, for a nicer-feeling popup anchor).
-function tkShowAreaOnMap(featureId, lngLat) {
+function tkShowAreaOnMap(featureId, lngLat, popupHtml) {
   const a = _tkAreas.find(x => x.featureId === featureId);
   if (!a) return;
   // The detail box (routes + charts) doesn't depend on the map — it must
@@ -1127,7 +1516,7 @@ function tkShowAreaOnMap(featureId, lngLat) {
   if (!anchor) return;
   if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
   _tkPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '260px' })
-    .setLngLat(anchor).setHTML(tkAreaPopupHtml(a)).addTo(_tkMap);
+    .setLngLat(anchor).setHTML(popupHtml || tkAreaPopupHtml(a)).addTo(_tkMap);
 
   tkLoadTimeline(a);
 }
@@ -1189,10 +1578,13 @@ async function tkLoadTimeline(a) {
   const box = document.getElementById('tkTimelineBox');
   const statusEl = document.getElementById('tkTimelineStatus');
   box.style.display = '';
-  if (_tkTimelineArea !== a) _tkSelectedRouteId = null;
+  if (_tkTimelineArea !== a) { _tkSelectedRouteId = null; _tkSelectedLeg = null; }
   _tkTimelineArea = a;
+  if (!tkLegMode()) _tkSelectedLeg = null;
+  tkUpdateLegHighlight();
   document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'}`;
   renderTkRoutesPanel(a);
+  if (tkLegMode() && a.routeCount) tkLoadLegMatrix(a); else document.getElementById('tkLegsPanel').style.display = 'none';
   if (tkIsRouting() && !a.routeCount) {
     statusEl.textContent = 'Khu vực này chưa có tuyến TTI nào — gắn tuyến ở Admin → Config → Travel time.';
     document.getElementById('tkTimelineChart').parentElement.style.display = 'none';
@@ -1213,9 +1605,15 @@ async function tkLoadTimeline(a) {
       from: range.from.toISOString(), to: range.to.toISOString(),
       minTti: document.getElementById('tkMinTti').value,
     });
-    if (tkIsRouting() && _tkSelectedRouteId) qs.set('routeId', _tkSelectedRouteId);
+    if (tkIsRouting() && _tkSelectedLeg) {
+      qs.set('routeId', _tkSelectedLeg.routeId);
+      qs.set('legIndex', String(_tkSelectedLeg.legIndex));
+    } else if (tkIsRouting() && _tkSelectedRouteId) qs.set('routeId', _tkSelectedRouteId);
     const tl = await apiFetch((tkIsRouting() ? '/api/thong-ke/gis-routing-timeline?' : '/api/thong-ke/gis-area-timeline?') + qs.toString());
     _tkCurrentTimeline = tl;
+    if (tkIsRouting() && _tkSelectedLeg && tl.label) {
+      document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'} › ${tl.label}`;
+    }
     renderTkTimelineChart(tl);
     renderTkDayChart(tl);
     const total = tl.slots.reduce((s, x) => s + x.count, 0);
@@ -1236,7 +1634,7 @@ function renderTkRoutesPanel(a) {
   const panel = document.getElementById('tkRoutesPanel');
   const routes = (tkIsRouting() && a.routes) || [];
   panel.style.display = routes.length ? '' : 'none';
-  document.getElementById('tkRouteSelectedBar').style.display = _tkSelectedRouteId ? '' : 'none';
+  document.getElementById('tkRouteSelectedBar').style.display = _tkSelectedRouteId && !_tkSelectedLeg ? '' : 'none';
   const sel = routes.find(r => r.routeId === _tkSelectedRouteId);
   document.getElementById('tkRouteSelectedName').textContent = sel ? sel.name : '';
   document.getElementById('tkRoutesBody').innerHTML = routes.map(r => {
@@ -1264,6 +1662,7 @@ document.getElementById('tkRoutesBody').addEventListener('click', e => {
 // component route.
 function tkSelectRoute(routeId) {
   _tkSelectedRouteId = routeId || null;
+  _tkSelectedLeg = null;
   if (_tkTimelineArea) tkLoadTimeline(_tkTimelineArea);
 }
 
@@ -1407,6 +1806,7 @@ function renderTkDayChart(tl) {
   renderTkTableHead();
   document.getElementById('tkTableTitle').textContent = '📍 TTI theo khu vực (Routing)';
   document.getElementById('tkOutsideRow').style.display = 'none';
+  try { document.getElementById('tkLegMode').checked = localStorage.getItem('tk_leg_mode') === '1'; } catch (_) { /* ignore */ }
   await Promise.all([initTkMap(), loadTkLayers()]);
   if (document.getElementById('tkLayer').value) await loadThongKe();
 })();

@@ -122,7 +122,7 @@ func TestComputeGisRoutingStatsAggregatesZoneFromLinkedRoutes(t *testing.T) {
 	}
 
 	// Zone timeline: both cycles land in slot 16 (08:00-08:30).
-	tl, err := computeGisRoutingTimeline(layer.ID, zoneA.ID, "", from, to, 0)
+	tl, err := computeGisRoutingTimeline(layer.ID, zoneA.ID, "", -1, from, to, 0)
 	if err != nil {
 		t.Fatalf("computeGisRoutingTimeline: %v", err)
 	}
@@ -135,14 +135,14 @@ func TestComputeGisRoutingStatsAggregatesZoneFromLinkedRoutes(t *testing.T) {
 	}
 
 	// Single component route.
-	tl1, err := computeGisRoutingTimeline(layer.ID, zoneA.ID, r1.ID, from, to, 0)
+	tl1, err := computeGisRoutingTimeline(layer.ID, zoneA.ID, r1.ID, -1, from, to, 0)
 	if err != nil {
 		t.Fatalf("route timeline: %v", err)
 	}
 	if tl1.Label != r1.Name || tl1.Slots[16].AvgTTI != 1.1 || tl1.Slots[16].Count != 0 {
 		t.Errorf("route timeline = label %q slot16 %+v", tl1.Label, tl1.Slots[16])
 	}
-	if _, err := computeGisRoutingTimeline(layer.ID, zoneA.ID, r3.ID, from, to, 0); err == nil {
+	if _, err := computeGisRoutingTimeline(layer.ID, zoneA.ID, r3.ID, -1, from, to, 0); err == nil {
 		t.Error("a route not linked to the zone must be rejected")
 	}
 }
