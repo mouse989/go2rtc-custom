@@ -229,7 +229,10 @@
     </div>
 
     <div class="tk-section">
-      <h3 id="tkTableTitle">📍 TTI theo khu vực</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-bottom:.8rem">
+        <h3 id="tkTableTitle" style="margin:0">📍 TTI theo khu vực</h3>
+        <button class="btn btn-secondary btn-sm" id="tkExportBtn" onclick="tkExportExcel(this)" title="Tải bảng này (đủ mọi khu vực, đúng thứ tự đang sắp xếp) về file Excel .xlsx">📥 Xuất Excel</button>
+      </div>
       <div style="overflow-x:auto">
         <table class="tk-table">
           <thead id="tkTableHead"></thead>
@@ -465,7 +468,7 @@ const TK_COLUMNS = {
   ],
   flow: [
     { title: 'Tên khu vực' },
-    { title: 'Số lần ùn (theo khu vực)', sortKey: 'zoneCongestedCount', tip: 'Số lượt quét mà khu vực/tuyến/điểm GIS này có ít nhất 1 link đạt mức ùn tối thiểu — nhiều link ùn cùng lúc trong 1 lượt quét chỉ tính 1 lần. Số sau dấu "/" là số lượt quét có dữ liệu của khu vực.' },
+    { title: 'Số lần ùn (theo khu vực)', sortKey: 'zoneCongestedCount', tip: 'Số lượt quét mà khu vực/tuyến/điểm GIS này có ít nhất 1 link đạt mức ùn tối thiểu — nhiều link ùn cùng lúc trong 1 lượt quét chỉ tính 1 lần.' },
     { title: 'Số lần xuất hiện (theo link)', sortKey: 'congestedCount', tip: 'Đếm từng link: nếu 1 lượt quét có 5 link của khu vực cùng ùn thì tính 5 lần.' },
     { title: 'JF trung bình', sortKey: 'avgJamFactor' },
     { title: 'TTI trung bình', sortKey: 'avgTti', tip: 'Trung bình trên mọi lượt quét Flow rơi vào vùng này trong khoảng ngày đã lọc' },
@@ -697,8 +700,8 @@ function renderTkTable() {
     const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
     return `<tr data-id="${escHtml(a.featureId)}" class="tk-area-row" title="Bấm để xem vị trí trên bản đồ">
       <td><strong>${escHtml(a.label || '(chưa đặt tên)')}</strong></td>
-      <td><strong>${a.zoneCongestedCount}</strong> <span style="color:var(--text-muted)">/ ${a.zoneScanCount} lượt quét</span></td>
-      <td>${a.congestedCount} lần</td>
+      <td><strong>${a.zoneCongestedCount}</strong></td>
+      <td>${a.congestedCount}</td>
       <td style="color:var(--text-muted)">${a.avgJamFactor.toFixed(1)}</td>
       <td style="color:var(--text-muted)">${a.avgTti.toFixed(2)}</td>
       <td><span class="tk-badge" style="background:${tkLosColor(a.losLabel)}">${escHtml(a.losLabel || '—')}</span></td>
@@ -711,6 +714,44 @@ document.getElementById('tkTableBody').addEventListener('click', e => {
   const row = e.target.closest('tr[data-id]');
   if (row) tkShowAreaOnMap(row.dataset.id);
 });
+
+// tkExportExcel downloads the zone table as .xlsx — recomputed server-side
+// from the filters now on screen, every zone (not just this page of the
+// table), in the table's own sort order.
+async function tkExportExcel(btn) {
+  const layerId = document.getElementById('tkLayer').value;
+  if (!layerId) { toast('Chọn 1 lớp dữ liệu GIS ở bộ lọc trước', 'error'); return; }
+  const range = tkRangeOrNull();
+  if (!range) return;
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Đang xuất…';
+  try {
+    const qs = new URLSearchParams({
+      source: tkSource(), layerId,
+      from: range.from.toISOString(), to: range.to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+      sortKey: _tkSortKey, sortDir: _tkSortDir,
+    });
+    const token = localStorage.getItem('go2rtc_token') || '';
+    const res = await fetch('/api/thong-ke/export?' + qs.toString(), { headers: token ? { 'Authorization': 'Bearer ' + token } : {} });
+    if (!res.ok) throw new Error(await res.text());
+    const blob = await res.blob();
+    let filename = 'thong_ke.xlsx';
+    const m = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+    if (m) filename = m[1];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) {
+    toast('Lỗi xuất Excel: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
 
 // ── Tải dữ liệu thống kê ─────────────────────────────────────────────
 

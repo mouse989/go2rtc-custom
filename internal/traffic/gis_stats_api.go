@@ -26,6 +26,7 @@ func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-flow-links", handleThongKeGisFlowLinks)
 	http.HandleFunc("/api/thong-ke/gis-outside-timeline", handleThongKeGisOutsideTimeline)
 	http.HandleFunc("/api/thong-ke/gis-flow-link-timeline", handleThongKeGisFlowLinkTimeline)
+	http.HandleFunc("/api/thong-ke/export", handleThongKeExport)
 }
 
 // handleThongKeGisFlowLinkTimeline  GET /api/thong-ke/gis-flow-link-timeline

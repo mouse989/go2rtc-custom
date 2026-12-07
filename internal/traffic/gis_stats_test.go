@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"fmt"
+	"github.com/xuri/excelize/v2"
 	"os"
 	"path/filepath"
 	"sync"
@@ -515,5 +517,98 @@ func TestComputeGisOutsideTimelineChartsOnlyOutsideRows(t *testing.T) {
 	}
 	if _, err := computeGisOutsideTimeline("nope", h.RegionName, h.Key, from, to, 0, 0); err == nil {
 		t.Error("want an error for an unknown layer")
+	}
+}
+
+// "Xuất Excel": the workbook has the table's columns, numbers as numbers, and
+// the table's own sort order.
+func TestBuildStatsExportFlowMatchesTable(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+	prevGap := flowCycleGap
+	flowCycleGap = func() time.Duration { return 7*time.Minute + 30*time.Second }
+	defer func() { flowCycleGap = prevGap }()
+
+	layer := &gis.Layer{Name: "28 điểm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	for i, lat := range []float64{10.80, 10.90} {
+		if err := gis.CreateFeature(&gis.Feature{LayerID: layer.ID, Label: fmt.Sprintf("Khu %d", i+1), Kind: gis.FeatureKindPoint, Lat: lat, Lng: 106.70, RadiusM: 150}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	// Khu 1: 1 congested link in 1 cycle; Khu 2: 2 congested links in each of 2 cycles.
+	seedFlowScan(t, "R", "Đường 1", base, 2.0, 8.0, 8.5, 10.80001, 106.70001, 10.80101, 106.70101)
+	for c := 0; c < 2; c++ {
+		at := base.Add(time.Duration(c) * 30 * time.Minute)
+		seedFlowScan(t, "R", "Đường 2", at, 2.0, 8.0, 8.5, 10.90001, 106.70001, 10.90101, 106.70101)
+		seedFlowScan(t, "R", "Đường 3", at, 2.0, 8.0, 8.5, 10.90002, 106.70002, 10.90102, 106.70102)
+	}
+	from, to := base.Add(-time.Hour), base.Add(2*time.Hour)
+
+	f, err := buildStatsExport(false, layer.ID, from, to, 0, "zoneCongestedCount", true)
+	if err != nil {
+		t.Fatalf("buildStatsExport: %v", err)
+	}
+	defer f.Close()
+	rows, err := f.GetRows("Thống kê")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// rows: title, (min TTI line absent when 0 → blank), blank, header, data…
+	var data [][]string
+	for i, r := range rows {
+		if len(r) > 0 && r[0] == "Tên khu vực" {
+			data = rows[i+1:]
+			if got := r[1]; got != "Số lần ùn (theo khu vực)" {
+				t.Errorf("header col 2 = %q", got)
+			}
+		}
+	}
+	if len(data) != 2 {
+		t.Fatalf("want 2 data rows, got %d: %v", len(data), rows)
+	}
+	if data[0][0] != "Khu 2" || data[0][1] != "2" || data[0][2] != "4" {
+		t.Errorf("first row (sorted by zone count desc) = %v, want Khu 2 / 2 / 4", data[0])
+	}
+	if data[1][0] != "Khu 1" || data[1][1] != "1" || data[1][2] != "1" {
+		t.Errorf("second row = %v, want Khu 1 / 1 / 1", data[1])
+	}
+	// numbers are real numbers, not "5 lần" text
+	if v, _ := f.GetCellType("Thống kê", "B5"); v != excelize.CellTypeNumber && v != excelize.CellTypeUnset {
+		t.Errorf("B5 type = %v, want a number", v)
+	}
+	if _, err := buildStatsExport(false, "nope", from, to, 0, "", true); err == nil {
+		t.Error("want an error for an unknown layer")
+	}
+}
+
+func TestBuildStatsExportRoutingListsZonesWithoutRoutes(t *testing.T) {
+	ensureGisInit(t)
+	ensureTravelTimeInit(t)
+	layer := &gis.Layer{Name: "Tuyến"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	if err := gis.CreateFeature(&gis.Feature{LayerID: layer.ID, Label: "Khu chưa gắn tuyến", Kind: gis.FeatureKindPoint, Lat: 10.8, Lng: 106.7, RadiusM: 100}); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	f, err := buildStatsExport(true, layer.ID, now.Add(-24*time.Hour), now, 0, "tti", true)
+	if err != nil {
+		t.Fatalf("buildStatsExport: %v", err)
+	}
+	defer f.Close()
+	rows, _ := f.GetRows("Thống kê")
+	found := false
+	for _, r := range rows {
+		if len(r) > 1 && r[0] == "Khu chưa gắn tuyến" && r[1] == "0" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("zone without routes missing from export: %v", rows)
 	}
 }
