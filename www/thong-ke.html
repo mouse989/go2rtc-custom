@@ -229,7 +229,10 @@
     </div>
 
     <div class="tk-section">
-      <h3 id="tkTableTitle">📍 TTI theo khu vực</h3>
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-bottom:.8rem">
+        <h3 id="tkTableTitle" style="margin:0">📍 TTI theo khu vực</h3>
+        <button class="btn btn-secondary btn-sm" id="tkExportBtn" onclick="tkExportExcel(this)" title="Tải bảng này (đủ mọi khu vực, đúng thứ tự đang sắp xếp) về file Excel .xlsx">📥 Xuất Excel</button>
+      </div>
       <div style="overflow-x:auto">
         <table class="tk-table">
           <thead id="tkTableHead"></thead>
@@ -324,6 +327,7 @@
         <label title="Đếm từng link: 1 lượt quét có 5 link ùn tính 5 lần"><input type="radio" name="tkCountBasis" value="link" onchange="tkTimelineMetricChange()"> Theo từng link</label>
       </div>
       <div id="tkTimelineStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
+      <div id="tkLinkBar" style="display:none;margin-bottom:.7rem;font-size:.8rem;padding:.45rem .6rem;border:1px solid var(--border);border-radius:8px;background:var(--surface2)"></div>
 
       <div id="tkRoutesPanel" style="display:none;margin-bottom:1rem">
         <h3 style="margin-top:0">🛣 Tuyến thành phần</h3>
@@ -464,7 +468,7 @@ const TK_COLUMNS = {
   ],
   flow: [
     { title: 'Tên khu vực' },
-    { title: 'Số lần ùn (theo khu vực)', sortKey: 'zoneCongestedCount', tip: 'Số lượt quét mà khu vực/tuyến/điểm GIS này có ít nhất 1 link đạt mức ùn tối thiểu — nhiều link ùn cùng lúc trong 1 lượt quét chỉ tính 1 lần. Số sau dấu "/" là số lượt quét có dữ liệu của khu vực.' },
+    { title: 'Số lần ùn (theo khu vực)', sortKey: 'zoneCongestedCount', tip: 'Số lượt quét mà khu vực/tuyến/điểm GIS này có ít nhất 1 link đạt mức ùn tối thiểu — nhiều link ùn cùng lúc trong 1 lượt quét chỉ tính 1 lần.' },
     { title: 'Số lần xuất hiện (theo link)', sortKey: 'congestedCount', tip: 'Đếm từng link: nếu 1 lượt quét có 5 link của khu vực cùng ùn thì tính 5 lần.' },
     { title: 'JF trung bình', sortKey: 'avgJamFactor' },
     { title: 'TTI trung bình', sortKey: 'avgTti', tip: 'Trung bình trên mọi lượt quét Flow rơi vào vùng này trong khoảng ngày đã lọc' },
@@ -696,8 +700,8 @@ function renderTkTable() {
     const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
     return `<tr data-id="${escHtml(a.featureId)}" class="tk-area-row" title="Bấm để xem vị trí trên bản đồ">
       <td><strong>${escHtml(a.label || '(chưa đặt tên)')}</strong></td>
-      <td><strong>${a.zoneCongestedCount}</strong> <span style="color:var(--text-muted)">/ ${a.zoneScanCount} lượt quét</span></td>
-      <td>${a.congestedCount} lần</td>
+      <td><strong>${a.zoneCongestedCount}</strong></td>
+      <td>${a.congestedCount}</td>
       <td style="color:var(--text-muted)">${a.avgJamFactor.toFixed(1)}</td>
       <td style="color:var(--text-muted)">${a.avgTti.toFixed(2)}</td>
       <td><span class="tk-badge" style="background:${tkLosColor(a.losLabel)}">${escHtml(a.losLabel || '—')}</span></td>
@@ -710,6 +714,44 @@ document.getElementById('tkTableBody').addEventListener('click', e => {
   const row = e.target.closest('tr[data-id]');
   if (row) tkShowAreaOnMap(row.dataset.id);
 });
+
+// tkExportExcel downloads the zone table as .xlsx — recomputed server-side
+// from the filters now on screen, every zone (not just this page of the
+// table), in the table's own sort order.
+async function tkExportExcel(btn) {
+  const layerId = document.getElementById('tkLayer').value;
+  if (!layerId) { toast('Chọn 1 lớp dữ liệu GIS ở bộ lọc trước', 'error'); return; }
+  const range = tkRangeOrNull();
+  if (!range) return;
+  const label = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Đang xuất…';
+  try {
+    const qs = new URLSearchParams({
+      source: tkSource(), layerId,
+      from: range.from.toISOString(), to: range.to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+      sortKey: _tkSortKey, sortDir: _tkSortDir,
+    });
+    const token = localStorage.getItem('go2rtc_token') || '';
+    const res = await fetch('/api/thong-ke/export?' + qs.toString(), { headers: token ? { 'Authorization': 'Bearer ' + token } : {} });
+    if (!res.ok) throw new Error(await res.text());
+    const blob = await res.blob();
+    let filename = 'thong_ke.xlsx';
+    const m = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+    if (m) filename = m[1];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) {
+    toast('Lỗi xuất Excel: ' + e.message, 'error');
+  } finally {
+    btn.disabled = false; btn.textContent = label;
+  }
+}
 
 // ── Tải dữ liệu thống kê ─────────────────────────────────────────────
 
@@ -1518,7 +1560,35 @@ function tkOnFlowClick(e) {
   if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
   _tkFlowPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '300px' })
     .setLngLat(e.lngLat).setHTML(tkFlowLinkPopupHtml(l, p)).addTo(_tkMap);
+  tkShowFlowLinkCharts(l);
 }
+
+// tkShowFlowLinkCharts opens the detail charts for one Flow road — the
+// whole road, as drawn — the same box a table row / GIS click opens.
+function tkShowFlowLinkCharts(l) {
+  tkLoadTimeline({
+    flowLink: true, regionName: l.regionName, description: l.description, firstLat: l.firstLat, firstLng: l.firstLng,
+    label: `${l.description || '(chưa rõ tên đường)'} (cả đường)`, zoneIds: l.zoneIds || [],
+    routes: [], routeCount: 0,
+  });
+}
+
+// renderTkLinkBar: for a Flow road's charts, say so and offer the GIS
+// zone(s) the road passes through as one-click alternatives.
+function renderTkLinkBar(a) {
+  const bar = document.getElementById('tkLinkBar');
+  if (!a.flowLink) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  const zones = (a.zoneIds || []).map(id => ({ id, label: tkZoneLabel(id) })).filter(z => z.label);
+  bar.style.display = '';
+  bar.innerHTML = `Biểu đồ của <strong>cả con đường</strong> này (mọi đoạn, trong và ngoài vùng GIS).` +
+    (zones.length ? ` Xem biểu đồ của khu vực: ${zones.map(z =>
+      `<button class="btn btn-secondary btn-sm" data-zone="${escHtml(z.id)}" style="margin:.1rem .2rem">📍 ${escHtml(z.label)}</button>`).join('')}` : '');
+}
+document.getElementById('tkLinkBar').addEventListener('click', e => {
+  const btn = e.target.closest('[data-zone]');
+  const a = btn && _tkAreas.find(x => x.featureId === btn.dataset.zone);
+  if (a) tkLoadTimeline(a);
+});
 
 // ── Bảng: các đoạn NGOÀI vùng GIS của những đường đi qua vùng GIS ─────
 
@@ -1565,6 +1635,7 @@ document.getElementById('tkTailsBody').addEventListener('click', e => {
     openAddToGisLayerDialog(`${t.l.description || 'Đoạn đường'} (đoạn ngoài vùng GIS)`, t.p.line);
     return;
   }
+  tkShowFlowLinkCharts(t.l);
   if (!_tkMapLoaded) return;
   let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
   t.p.line.forEach(([lng, lat]) => {
@@ -1588,6 +1659,7 @@ document.getElementById('tkTailsBody').addEventListener('click', e => {
 // ttsShowHotspotOnMap), backed by /api/thong-ke/gis-outside-hotspots.
 
 let _tkOutsideHotspots = [];
+let _tkOutsideGridRadiusLoaded = '100'; // radius the list was grouped with — the charts must use the same
 
 function tkOutsideEnabledChange() {
   const enabled = document.getElementById('tkShowOutside').checked;
@@ -1624,6 +1696,7 @@ async function loadThongKeOutside() {
     });
     const report = await apiFetch('/api/thong-ke/gis-outside-hotspots?' + qs.toString()) || {};
     _tkOutsideHotspots = report.hotspots || [];
+    _tkOutsideGridRadiusLoaded = qs.get('gridRadiusM');
     statusEl.textContent = `✓ ${_tkOutsideHotspots.length.toLocaleString('vi-VN')} nhóm điểm ngoài danh sách GIS`;
     renderTkOutsideTable();
     renderTkOutsideLayer();
@@ -1702,7 +1775,12 @@ let _tkOutsidePopup = null;
 
 function tkShowOutsideOnMap(key) {
   const h = _tkOutsideHotspots.find(x => x.key === key);
-  if (!h || !_tkMapLoaded) return;
+  if (!h) return;
+  // The charts below the map (by time of day + by day) don't depend on it.
+  tkLoadTimeline({ outside: true, key: h.key, regionName: h.regionName, gridRadiusM: _tkOutsideGridRadiusLoaded,
+    label: `${h.mergedRoadNames && h.mergedRoadNames.length > 1 ? h.mergedRoadNames.join(' + ') : (h.description || '(chưa rõ tên đường)')} (ngoài danh sách GIS)`,
+    routes: [], routeCount: 0 });
+  if (!_tkMapLoaded) return;
   const coords = tkOutsideLineCoords(h);
   let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
   coords.forEach(([lng, lat]) => {
@@ -1838,6 +1916,20 @@ function tkCloseTimeline() {
 // leg) over [from, to] — shared by the whole-range charts and the
 // single-day chart, so both always apply the same filters.
 function tkTimelineUrl(a, layerId, from, to) {
+  if (a.flowLink) { // one Flow road clicked on the map (whole road, GIS-covered or not)
+    return '/api/thong-ke/gis-flow-link-timeline?' + new URLSearchParams({
+      region: a.regionName, description: a.description || '', firstLat: String(a.firstLat), firstLng: String(a.firstLng),
+      from: from.toISOString(), to: to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+    }).toString();
+  }
+  if (a.outside) { // one group of the "ngoài danh sách GIS" list
+    return '/api/thong-ke/gis-outside-timeline?' + new URLSearchParams({
+      layerId, region: a.regionName, key: a.key, gridRadiusM: String(a.gridRadiusM),
+      from: from.toISOString(), to: to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+    }).toString();
+  }
   const qs = new URLSearchParams({
     layerId, featureId: a.featureId,
     from: from.toISOString(), to: to.toISOString(),
@@ -1859,6 +1951,7 @@ async function tkLoadTimeline(a) {
   if (!tkLegMode()) _tkSelectedLeg = null;
   tkUpdateLegHighlight();
   document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'}`;
+  renderTkLinkBar(a);
   renderTkRoutesPanel(a);
   if (tkLegMode() && a.routeCount) tkLoadLegMatrix(a); else document.getElementById('tkLegsPanel').style.display = 'none';
   if (tkIsRouting() && !a.routeCount) {

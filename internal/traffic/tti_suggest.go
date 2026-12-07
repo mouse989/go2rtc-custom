@@ -862,6 +862,8 @@ type HotspotTimelineDayCount struct {
 	Date    string `json:"date"`    // "2026-11-22", Vietnam local calendar day
 	Weekday string `json:"weekday"` // "Chủ Nhật"
 	Count   int    `json:"count"`
+	// ZoneCount: the same, counted per collection cycle (see HotspotTimelineSlot.ZoneCount).
+	ZoneCount int `json:"zoneCount,omitempty"`
 }
 
 // HotspotTimelineSlot is one 30-minute time-of-day bucket (0-47, Vietnam
@@ -871,10 +873,13 @@ type HotspotTimelineDayCount struct {
 // ByDay is that same total broken back down by day for display once a
 // viewer clicks into one particular slot.
 type HotspotTimelineSlot struct {
-	Slot  int                       `json:"slot"` // 0-47
-	Label string                    `json:"label"`
-	Count int                       `json:"count"`           // số lần đạt mức ùn (TTI >= minTTI) trong khung giờ này, cộng dồn qua mọi ngày trong [from,to]
-	ByDay []HotspotTimelineDayCount `json:"byDay,omitempty"` // sorted by Date ascending; only days with Count > 0
+	Slot  int    `json:"slot"` // 0-47
+	Label string `json:"label"`
+	Count int    `json:"count"` // số lần đạt mức ùn (TTI >= minTTI) trong khung giờ này, cộng dồn qua mọi ngày trong [from,to]
+	// ZoneCount: the same, but a collection cycle counts once however many
+	// of the group's rows were congested in it (see GisAreaTimelineSlot.ZoneCount).
+	ZoneCount int                       `json:"zoneCount,omitempty"`
+	ByDay     []HotspotTimelineDayCount `json:"byDay,omitempty"` // sorted by Date ascending; only days with Count > 0
 	// AvgTTI/ReadingCount — "bảng chi tiết theo khung giờ, cho chọn:
 	// hiển thị số lần ùn, hay chỉ số TTI trung bình theo từng khung giờ":
 	// the second, alternative view next to Count. Averaged across EVERY
@@ -898,6 +903,10 @@ type HotspotTimeline struct {
 	To     string                `json:"to"`
 	MinTTI float64               `json:"minTti"`
 	Slots  []HotspotTimelineSlot `json:"slots"`
+	// Days: one entry per calendar day of [from, to] (zero-filled) — the
+	// Thống kê page's "chi tiết theo ngày" chart; the Gợi ý tuyến TTI page
+	// doesn't use it.
+	Days []GisAreaTimelineDay `json:"days,omitempty"`
 }
 
 func hotspotTimelineSlotLabel(slot int) string {
@@ -939,11 +948,28 @@ func hotspotTimelineSlotLabel(slot int) string {
 // different cell boundaries (and a different merge outcome) and key could
 // simply never match any row.
 func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, gridRadiusM float64) (*HotspotTimeline, error) {
-	if err := validateHistoryRange(from, to); err != nil {
-		return nil, err
-	}
+	return computeHotspotTimelineFiltered(region, key, from, to, minTTI, gridRadiusM, nil)
+}
+
+// computeHotspotTimelineFiltered is computeHotspotTimeline with the same
+// per-row exclusion hook computeHotspotsFiltered has: a row exclude
+// returns true for is dropped BEFORE grouping, so a key produced by a
+// filtered hotspot list (the Thống kê "ngoài danh sách GIS" list) resolves
+// to exactly the rows that list counted, and the merge outcome matches.
+func computeHotspotTimelineFiltered(region, key string, from, to time.Time, minTTI, gridRadiusM float64, exclude func(lat, lng float64) bool) (*HotspotTimeline, error) {
 	if key == "" {
 		return nil, fmt.Errorf("key is required")
+	}
+	return hotspotTimelineCore(region, key, from, to, minTTI, gridRadiusM, exclude, nil)
+}
+
+// hotspotTimelineCore is the shared implementation. accept, when non-nil,
+// replaces the key lookup altogether: only rows it returns true for
+// (matched on description / first point) are charted, with no grouping or
+// merging — used to chart one specific Flow road (computeFlowLinkTimeline).
+func hotspotTimelineCore(region, key string, from, to time.Time, minTTI, gridRadiusM float64, exclude func(lat, lng float64) bool, accept func(description string, lat, lng float64) bool) (*HotspotTimeline, error) {
+	if err := validateHistoryRange(from, to); err != nil {
+		return nil, err
 	}
 	if minTTI <= 0 {
 		minTTI = defaultHotspotMinTTI
@@ -957,6 +983,11 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 		From:   from.UTC().Format(time.RFC3339),
 		To:     to.UTC().Format(time.RFC3339),
 		MinTTI: minTTI, Slots: make([]HotspotTimelineSlot, 48),
+		Days: gisAreaTimelineEmptyDays(from, to),
+	}
+	dayIndex := make(map[string]int, len(tl.Days))
+	for i, d := range tl.Days {
+		dayIndex[d.Date] = i
 	}
 	for i := range tl.Slots {
 		tl.Slots[i] = HotspotTimelineSlot{Slot: i, Label: hotspotTimelineSlotLabel(i)}
@@ -977,8 +1008,17 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 	}
 	defer rows.Close()
 
+	cycleOf, err := flowCycleIDs(from, to)
+	if err != nil {
+		return nil, err
+	}
+	// congestedAt: collection cycle → earliest scan time of its congested
+	// matching rows, for the per-cycle ("zoneCount") figures.
+	congestedAt := map[int]time.Time{}
+
 	type timelineRow struct {
 		scannedAt time.Time
+		cycle     int
 		fineKey   string
 		ttiFused  float64
 	}
@@ -1003,8 +1043,14 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 		if err != nil {
 			continue // malformed row — skip rather than fail the whole report
 		}
+		if exclude != nil && exclude(firstLat, firstLng) {
+			continue
+		}
+		if accept != nil && !accept(description, firstLat, firstLng) {
+			continue
+		}
 		fineKey := hotspotGroupKey(region, description, firstLat, firstLng, gridRadiusM)
-		buffered = append(buffered, timelineRow{scannedAt, fineKey, ttiFused})
+		buffered = append(buffered, timelineRow{scannedAt, cycleOf[scannedAtStr], fineKey, ttiFused})
 		if t, ok := latestByFineKey[fineKey]; !ok || scannedAt.After(t) {
 			latestByFineKey[fineKey] = scannedAt
 			repByFineKey[fineKey] = [2]float64{firstLat, firstLng}
@@ -1027,7 +1073,7 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 		if merged, ok := finalKeyOf[r.fineKey]; ok {
 			rowKey = merged
 		}
-		if rowKey != key {
+		if accept == nil && rowKey != key {
 			continue
 		}
 		local := r.scannedAt.In(vnLocation)
@@ -1037,14 +1083,44 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 		// why this must be a broader denominator than Count's.
 		tl.Slots[slot].avgTTISum += r.ttiFused
 		tl.Slots[slot].ReadingCount++
+		dateStr := local.Format("2006-01-02")
+		di, inDays := dayIndex[dateStr]
+		if inDays {
+			tl.Days[di].avgTTISum += r.ttiFused
+			tl.Days[di].ReadingCount++
+		}
 		if r.ttiFused < minTTI {
 			continue
 		}
 		tl.Slots[slot].Count++
+		if inDays {
+			tl.Days[di].Count++
+		}
+		if t, ok := congestedAt[r.cycle]; !ok || r.scannedAt.Before(t) {
+			congestedAt[r.cycle] = r.scannedAt
+		}
 		if dayCounts[slot] == nil {
 			dayCounts[slot] = map[string]int{}
 		}
-		dayCounts[slot][local.Format("2006-01-02")]++
+		dayCounts[slot][dateStr]++
+	}
+	zoneDayCounts := make([]map[string]int, 48)
+	for _, at := range congestedAt {
+		local := at.In(vnLocation)
+		slot, dateStr := local.Hour()*2+local.Minute()/30, local.Format("2006-01-02")
+		tl.Slots[slot].ZoneCount++
+		if zoneDayCounts[slot] == nil {
+			zoneDayCounts[slot] = map[string]int{}
+		}
+		zoneDayCounts[slot][dateStr]++
+		if di, ok := dayIndex[dateStr]; ok {
+			tl.Days[di].ZoneCount++
+		}
+	}
+	for i := range tl.Days {
+		if tl.Days[i].ReadingCount > 0 {
+			tl.Days[i].AvgTTI = round2(tl.Days[i].avgTTISum / float64(tl.Days[i].ReadingCount))
+		}
 	}
 	for i := range tl.Slots {
 		if tl.Slots[i].ReadingCount > 0 {
@@ -1068,7 +1144,7 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 			if err == nil {
 				weekday = weekdayNamesVI[t.Weekday()]
 			}
-			byDay[i] = HotspotTimelineDayCount{Date: d, Weekday: weekday, Count: counts[d]}
+			byDay[i] = HotspotTimelineDayCount{Date: d, Weekday: weekday, Count: counts[d], ZoneCount: zoneDayCounts[slot][d]}
 		}
 		tl.Slots[slot].ByDay = byDay
 	}

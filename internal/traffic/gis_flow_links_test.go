@@ -155,3 +155,46 @@ func TestComputeGisFlowLinksRejectsUnknownLayer(t *testing.T) {
 		t.Fatal("want an error for an unknown layer")
 	}
 }
+
+// One Flow road drawn on the map charts all of its rows (inside and outside
+// the GIS), and only its own — a named road by description, an unnamed one by
+// its first point.
+func TestComputeFlowLinkTimelineChartsOnlyThatRoad(t *testing.T) {
+	resetFlowCaptureDB(t)
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC) // 15:00 Vietnam → slot 30
+	for i := 0; i < 3; i++ {
+		at := base.Add(time.Duration(i) * 30 * time.Minute)
+		seedFlowScan(t, "Quận X", "Đường A", at, 2.0, 8.0, 8.5, 10.80, 106.70, 10.81, 106.71)
+		seedFlowScan(t, "Quận X", "Đường B", at, 2.0, 8.0, 8.5, 10.90, 106.90, 10.91, 106.91)
+		seedFlowScan(t, "Quận X", "", at, 2.0, 8.0, 8.5, 10.95, 106.95, 10.96, 106.96)
+		seedFlowScan(t, "Quận Y", "Đường A", at, 2.0, 8.0, 8.5, 10.80, 106.70, 10.81, 106.71) // other region
+	}
+	from, to := base.Add(-time.Hour), base.Add(24*time.Hour)
+	sum := func(tl *HotspotTimeline) (n int) {
+		for _, s := range tl.Slots {
+			n += s.Count
+		}
+		return
+	}
+
+	named, err := computeFlowLinkTimeline("Quận X", "Đường A", 0, 0, from, to, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum(named) != 3 || len(named.Days) < 2 || named.Days[0].Count != 3 {
+		t.Errorf("named road: %d congested rows, days %+v; want 3 (not the other roads / region)", sum(named), named.Days)
+	}
+	unnamed, err := computeFlowLinkTimeline("Quận X", "", 10.95, 106.95, from, to, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sum(unnamed) != 3 {
+		t.Errorf("unnamed road: %d congested rows, want 3", sum(unnamed))
+	}
+	if _, err := computeFlowLinkTimeline("", "Đường A", 0, 0, from, to, 0); err == nil {
+		t.Error("want an error without a region")
+	}
+	if _, err := computeFlowLinkTimeline("Quận X", "", 0, 0, from, to, 0); err == nil {
+		t.Error("want an error with neither a description nor a first point")
+	}
+}

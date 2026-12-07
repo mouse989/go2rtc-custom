@@ -56,6 +56,9 @@ type GisFlowLink struct {
 	LOSLabel       string  `json:"losLabel"`
 	LengthM        float64 `json:"lengthM"`
 	LastSeenAt     string  `json:"lastSeenAt,omitempty"` // newest scan with tti >= minTTI
+	// FirstLat/FirstLng identify an unnamed link (see computeFlowLinkTimeline).
+	FirstLat float64 `json:"firstLat"`
+	FirstLng float64 `json:"firstLng"`
 
 	// FeatureID is the zone the zone table counts this link toward (its
 	// first point's zone); "" when the first point is outside every zone.
@@ -318,7 +321,7 @@ func computeGisFlowLinks(layerID string, from, to time.Time, minTTI float64) (*G
 		}
 		pieces := splitLineByGIS(layerID, line)
 		link := GisFlowLink{
-			Key: k, Description: a.description, RegionName: a.region,
+			Key: k, Description: a.description, RegionName: a.region, FirstLat: a.firstLat, FirstLng: a.firstLng,
 			ScanCount: a.scanCount, CongestedCount: a.congested,
 			AvgTTI: round2(a.ttiSum / float64(a.scanCount)), LengthM: math.Round(gis.LineLengthM(line)),
 			Pieces: pieces, ZoneIDs: []string{},
@@ -353,4 +356,28 @@ func computeGisFlowLinks(layerID string, from, to time.Time, minTTI float64) (*G
 		report.Links, report.Truncated = report.Links[:maxFlowLinks], true
 	}
 	return report, nil
+}
+
+// flowLinkMatchM: how close two first points must be to be the same unnamed link.
+const flowLinkMatchM = 5.0
+
+// computeFlowLinkTimeline charts ONE Flow road — every row of it in the
+// region, whether or not a GIS zone covers it — by time of day and by day.
+// A named road matches by description; an unnamed one by its first point
+// (the same identity computeGisFlowLinks gave it, see flowLinkKey).
+func computeFlowLinkTimeline(region, description string, firstLat, firstLng float64, from, to time.Time, minTTI float64) (*HotspotTimeline, error) {
+	if region == "" {
+		return nil, fmt.Errorf("region is required")
+	}
+	if description == "" && firstLat == 0 && firstLng == 0 {
+		return nil, fmt.Errorf("description or first point is required")
+	}
+	accept := func(desc string, lat, lng float64) bool {
+		if description != "" {
+			return desc == description
+		}
+		return desc == "" && haversine(lat, lng, firstLat, firstLng) <= flowLinkMatchM
+	}
+	tl, err := hotspotTimelineCore(region, flowLinkKey(region, description, firstLat, firstLng), from, to, minTTI, 0, nil, accept)
+	return tl, err
 }

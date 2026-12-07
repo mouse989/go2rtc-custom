@@ -216,6 +216,23 @@ func computeGisOutsideHotspots(layerID string, from, to time.Time, minTTI float6
 	return computeHotspotsFiltered(from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit, nil, exclude)
 }
 
+// computeGisOutsideTimeline backs the Thống kê charts for one group of the
+// "điểm nóng ngoài danh sách GIS" list: the same time-of-day / per-day
+// breakdown computeGisAreaTimeline gives a GIS zone, for the hotspot
+// (region, key) that list produced. layerID/gridRadiusM must be the values
+// the list was built with — the layer decides which rows were excluded as
+// "inside GIS", the radius decides the grouping (see computeHotspotTimeline).
+func computeGisOutsideTimeline(layerID, region, key string, from, to time.Time, minTTI, gridRadiusM float64) (*HotspotTimeline, error) {
+	if _, ok := gis.GetLayer(layerID); !ok {
+		return nil, fmt.Errorf("gis layer not found: %s", layerID)
+	}
+	exclude := func(lat, lng float64) bool {
+		_, _, matched := gis.MatchFeatureInLayer(layerID, lat, lng)
+		return matched
+	}
+	return computeHotspotTimelineFiltered(region, key, from, to, minTTI, gridRadiusM, exclude)
+}
+
 // ── Chi tiết theo khung giờ + theo ngày, cho 1 khu vực đã chọn ──────────
 // "Khi click vào khu vực (trong bảng hoặc trong map) thì sẽ thể hiện chi
 // tiết theo khung giờ (biểu đồ) giống như trang gợi ý theo dõi tti. Và bổ

@@ -398,6 +398,9 @@ body.sb-collapsed           { --map-left:0; }
 .gis-row-name { flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .gis-row-meta { color:var(--text-muted); font-size:.71rem; white-space:nowrap; }
 .gis-empty { font-size:.78rem; color:var(--text-muted); text-align:center; padding:1rem 0; }
+.gis-edit-ctx { position:fixed; z-index:10050; display:none; background:var(--surface); color:var(--text); border:1px solid var(--border); border-radius:8px; padding:.25rem; box-shadow:0 6px 20px rgba(0,0,0,.35); font-size:.8rem; }
+.gis-edit-ctx button { display:block; width:100%; text-align:left; background:none; border:none; color:inherit; font:inherit; padding:.4rem .7rem; border-radius:6px; cursor:pointer; white-space:nowrap; }
+.gis-edit-ctx button:hover { background:var(--surface2); }
 
 /* ── Route ("Theo tuyến") corridor panel ─────────────────────── */
 #routePanel {
@@ -1085,7 +1088,7 @@ body.sb-collapsed           { --map-left:0; }
     </div>
     <div id="gisFeatureGeomEditWrap" style="display:none;padding:.4rem .5rem;border-radius:6px;background:var(--surface2);border:1px solid var(--border)">
       <div id="gisFeatureGeomEditHint" style="font-size:.7rem;color:var(--text-muted);margin-bottom:.35rem">
-        Kéo từng điểm trên bản đồ để sửa vị trí. Click vào khoảng trống trên bản đồ để thêm điểm mới vào cuối. Double-click vào 1 điểm để xóa điểm đó.
+        Kéo từng điểm trên bản đồ để sửa vị trí. <b>Click phải vào 1 vị trí trên đường → "Thêm điểm giữa"</b> để chèn thêm điểm vào giữa 2 điểm (rồi kéo điểm đó đến nơi cần). Click vào khoảng trống để thêm điểm mới vào cuối. Double-click vào 1 điểm để xóa điểm đó.
       </div>
       <button class="btn btn-secondary" id="gisFeatureGeomEditDoneBtn" style="font-size:.74rem;width:100%">✓ Xong sửa hình dạng</button>
     </div>
@@ -1404,6 +1407,7 @@ body.sb-collapsed           { --map-left:0; }
 <script src="app.js"></script>
 <script src="ptz-control.js"></script>
 <script src="ai-analyze-hud.js"></script>
+<div class="gis-edit-ctx" id="gisEditCtxMenu"><button type="button" id="gisEditCtxAddBtn">➕ Thêm điểm giữa</button></div>
 <script>
 // ── Map toolbar collapse (mostly for phones — the button stack otherwise
 // covers a large chunk of the map, as in the "📊 Trạm đo" screenshot report).
@@ -2057,6 +2061,16 @@ async function initMap(apiKey) {
       }
     }
   });
+
+  // Geometry-edit mode: right-click ON the line being edited → a small menu
+  // "➕ Thêm điểm giữa" that inserts a vertex right there, between its two
+  // neighbours (see showGisEditCtxMenu).
+  map.on('contextmenu', e => {
+    if (!_gisGeomEditing) return;
+    e.originalEvent.preventDefault();
+    showGisEditCtxMenu(e);
+  });
+  map.on('movestart', hideGisEditCtxMenu);
 
   // Right-click anywhere on the map (including on top of a camera marker —
   // unlike the left-click handler above, this isn't about selecting a
@@ -5007,6 +5021,7 @@ function startGisFeatureGeomEdit() {
 // no-op when geometry-edit mode isn't active.
 function stopGisFeatureGeomEdit() {
   _gisGeomEditing = false;
+  hideGisEditCtxMenu();
   _gisEditVertexMarkers.forEach(m => m.remove());
   _gisEditVertexMarkers = [];
   const wrap = document.getElementById('gisFeatureGeomEditWrap');
@@ -5073,6 +5088,83 @@ function addGisEditVertex(lngLat) {
   rebuildGisEditVertexMarkers();
   updateGisEditPreview();
 }
+
+// gisNearestSegmentPx: the point of the edit line closest to px ([x,y],
+// screen pixels), searched over every edge (a polygon's closing edge too).
+// project maps [lng,lat] → [x,y]. Returns {i, pt, dist, t}: the nearest edge
+// runs from vertex i to vertex i+1 (wrapping for the closing edge), pt is the
+// nearest point on it in pixels, dist the pixel distance, t its position
+// along the edge (0 = vertex i, 1 = vertex i+1). null when there is no edge.
+function gisNearestSegmentPx(line, closed, px, project) {
+  const n = line.length;
+  if (n < 2) return null;
+  const pts = line.map(project);
+  let best = null;
+  for (let i = 0; i < (closed && n >= 3 ? n : n - 1); i++) {
+    const a = pts[i], b = pts[(i + 1) % n];
+    const dx = b[0] - a[0], dy = b[1] - a[1], len2 = dx * dx + dy * dy;
+    let t = len2 ? ((px[0] - a[0]) * dx + (px[1] - a[1]) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    const q = [a[0] + t * dx, a[1] + t * dy];
+    const dist = Math.hypot(px[0] - q[0], px[1] - q[1]);
+    if (!best || dist < best.dist) best = { i, pt: q, dist, t };
+  }
+  return best;
+}
+
+const GIS_EDIT_CTX_TOL_PX = 16;   // how close to the line a right-click must land
+const GIS_EDIT_MIN_GAP_PX = 8;    // closer than this to an existing vertex → no new point
+let _gisEditCtxPending = null;    // {afterIdx, lngLat} the open menu would insert
+
+function hideGisEditCtxMenu() {
+  const m = document.getElementById('gisEditCtxMenu');
+  if (m) m.style.display = 'none';
+  _gisEditCtxPending = null;
+}
+
+// showGisEditCtxMenu: right-click while editing a segment/polygon. If the
+// click is near an edge, offer "Thêm điểm giữa" there; the new vertex is
+// placed ON the edge (snapped), so the line's shape doesn't change until the
+// new point is dragged.
+function showGisEditCtxMenu(e) {
+  hideGisEditCtxMenu();
+  if (!_gisFeatureGeom || _gisFeatureGeom.kind === 'point') return;
+  const line = _gisFeatureGeom.line || [];
+  const near = gisNearestSegmentPx(line, _gisFeatureGeom.kind === 'polygon', [e.point.x, e.point.y],
+    ll => { const p = map.project(ll); return [p.x, p.y]; });
+  if (!near || near.dist > GIS_EDIT_CTX_TOL_PX) {
+    toast('Click phải sát vào đường cần thêm điểm giữa', 'info');
+    return;
+  }
+  const a = line[near.i], b = line[(near.i + 1) % line.length];
+  const pa = map.project(a), pb = map.project(b);
+  const edgePx = Math.hypot(pb.x - pa.x, pb.y - pa.y);
+  if (near.t * edgePx < GIS_EDIT_MIN_GAP_PX || (1 - near.t) * edgePx < GIS_EDIT_MIN_GAP_PX) {
+    toast('Đã có điểm ở ngay vị trí này — chọn vị trí xa các điểm hiện có hơn', 'info');
+    return;
+  }
+  const ll = map.unproject(near.pt);
+  _gisEditCtxPending = { afterIdx: near.i, lngLat: [ll.lng, ll.lat] };
+  const m = document.getElementById('gisEditCtxMenu');
+  m.style.left = Math.min(e.originalEvent.clientX, window.innerWidth - 190) + 'px';
+  m.style.top = Math.min(e.originalEvent.clientY, window.innerHeight - 50) + 'px';
+  m.style.display = 'block';
+}
+
+// insertGisEditMidVertex: add the pending point between its two neighbours
+// (for a polygon's closing edge that is the end of the ring), then rebuild
+// the draggable markers so the new one can be moved straight away.
+function insertGisEditMidVertex() {
+  const p = _gisEditCtxPending;
+  hideGisEditCtxMenu();
+  if (!p || !_gisGeomEditing || !_gisFeatureGeom || !_gisFeatureGeom.line) return;
+  _gisFeatureGeom.line.splice(p.afterIdx + 1, 0, p.lngLat);
+  rebuildGisEditVertexMarkers();
+  updateGisEditPreview();
+}
+document.getElementById('gisEditCtxAddBtn').addEventListener('click', insertGisEditMidVertex);
+document.addEventListener('mousedown', e => { if (!e.target.closest('#gisEditCtxMenu')) hideGisEditCtxMenu(); });
+document.addEventListener('keydown', e => { if (e.key === 'Escape') hideGisEditCtxMenu(); });
 
 // updateGisEditPreview draws a dashed line connecting the current vertices
 // (closed back to the first point for a polygon) on the shared gis-draft-
