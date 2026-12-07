@@ -345,6 +345,17 @@
       <p class="tk-hint" id="tkDayChartHint"></p>
       <div style="height:220px"><canvas id="tkDayChart"></canvas></div>
       <div class="tk-legend" id="tkDayLegend"></div>
+
+      <div id="tkDaySlotBox" style="display:none;margin-top:1.2rem;padding-top:1rem;border-top:1px dashed var(--border)">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem">
+          <h3 style="margin:0" id="tkDaySlotTitle"></h3>
+          <button class="btn btn-secondary btn-sm" onclick="tkClearDay()" title="Bỏ chọn ngày">✕ Bỏ chọn ngày</button>
+        </div>
+        <p class="tk-hint" id="tkDaySlotHint" style="margin-top:.5rem"></p>
+        <div id="tkDaySlotStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.4rem"></div>
+        <div style="height:220px"><canvas id="tkDaySlotChart"></canvas></div>
+        <div class="tk-legend" id="tkDaySlotLegend"></div>
+      </div>
     </div>
 
   </div>
@@ -1555,6 +1566,10 @@ let _tkTimelineChart = null;
 let _tkDayChart = null;
 let _tkCurrentTimeline = null; // last-loaded GisAreaTimeline — re-rendered locally on metric toggle, no re-fetch
 let _tkTimelineArea = null;    // area the detail box is showing
+let _tkDaySlotChart = null;    // "khung giờ của riêng 1 ngày" chart under the per-day chart
+let _tkDaySlotTl = null;       // its data, re-rendered locally on metric toggle
+let _tkSelectedDay = null;     // 'YYYY-MM-DD' (server/VN calendar day) clicked in the per-day chart
+let _tkDaySlotGen = 0;
 let _tkSelectedRouteId = null; // Routing: one component route's own charts instead of the whole zone
 
 // tkReadingWord: what one "reading" is in the charts' tooltips — a Flow
@@ -1568,17 +1583,35 @@ function tkTimelineMetric() {
 
 function tkTimelineMetricChange() {
   if (_tkCurrentTimeline) { renderTkTimelineChart(_tkCurrentTimeline); renderTkDayChart(_tkCurrentTimeline); }
+  if (_tkDaySlotTl) renderTkDaySlotChart(_tkDaySlotTl);
 }
 
 function tkCloseTimeline() {
+  tkClearDay();
   document.getElementById('tkTimelineBox').style.display = 'none';
+}
+
+// tkTimelineUrl: the timeline request for the area (+ the selected route /
+// leg) over [from, to] — shared by the whole-range charts and the
+// single-day chart, so both always apply the same filters.
+function tkTimelineUrl(a, layerId, from, to) {
+  const qs = new URLSearchParams({
+    layerId, featureId: a.featureId,
+    from: from.toISOString(), to: to.toISOString(),
+    minTti: document.getElementById('tkMinTti').value,
+  });
+  if (tkIsRouting() && _tkSelectedLeg) {
+    qs.set('routeId', _tkSelectedLeg.routeId);
+    qs.set('legIndex', String(_tkSelectedLeg.legIndex));
+  } else if (tkIsRouting() && _tkSelectedRouteId) qs.set('routeId', _tkSelectedRouteId);
+  return (tkIsRouting() ? '/api/thong-ke/gis-routing-timeline?' : '/api/thong-ke/gis-area-timeline?') + qs.toString();
 }
 
 async function tkLoadTimeline(a) {
   const box = document.getElementById('tkTimelineBox');
   const statusEl = document.getElementById('tkTimelineStatus');
   box.style.display = '';
-  if (_tkTimelineArea !== a) { _tkSelectedRouteId = null; _tkSelectedLeg = null; }
+  if (_tkTimelineArea !== a) { _tkSelectedRouteId = null; _tkSelectedLeg = null; tkClearDay(); }
   _tkTimelineArea = a;
   if (!tkLegMode()) _tkSelectedLeg = null;
   tkUpdateLegHighlight();
@@ -1600,22 +1633,15 @@ async function tkLoadTimeline(a) {
 
   statusEl.textContent = 'Đang tải...';
   try {
-    const qs = new URLSearchParams({
-      layerId, featureId: a.featureId,
-      from: range.from.toISOString(), to: range.to.toISOString(),
-      minTti: document.getElementById('tkMinTti').value,
-    });
-    if (tkIsRouting() && _tkSelectedLeg) {
-      qs.set('routeId', _tkSelectedLeg.routeId);
-      qs.set('legIndex', String(_tkSelectedLeg.legIndex));
-    } else if (tkIsRouting() && _tkSelectedRouteId) qs.set('routeId', _tkSelectedRouteId);
-    const tl = await apiFetch((tkIsRouting() ? '/api/thong-ke/gis-routing-timeline?' : '/api/thong-ke/gis-area-timeline?') + qs.toString());
+    const tl = await apiFetch(tkTimelineUrl(a, layerId, range.from, range.to));
     _tkCurrentTimeline = tl;
     if (tkIsRouting() && _tkSelectedLeg && tl.label) {
       document.getElementById('tkTimelineTitle').textContent = `📍 ${a.label || '(chưa đặt tên)'} › ${tl.label}`;
     }
     renderTkTimelineChart(tl);
     renderTkDayChart(tl);
+    if (_tkSelectedDay && tl.days.some(d => d.date === _tkSelectedDay)) tkLoadDaySlots(_tkSelectedDay);
+    else tkClearDay();
     const total = tl.slots.reduce((s, x) => s + x.count, 0);
     statusEl.textContent = total
       ? `✓ ${total.toLocaleString('vi-VN')} lần ùn trong khoảng đã chọn`
@@ -1667,31 +1693,52 @@ function tkSelectRoute(routeId) {
 }
 
 function renderTkTimelineChart(tl) {
-  if (_tkTimelineChart) { _tkTimelineChart.destroy(); _tkTimelineChart = null; }
   document.getElementById('tkTimelineDayDetail').style.display = 'none';
+  _tkTimelineChart = tkDrawSlotChart(tl, _tkTimelineChart, {
+    canvas: 'tkTimelineChart', hint: 'tkTimelineHint', legend: 'tkTimelineLegend', clickable: true,
+    hintText: isAvg => isAvg
+      ? `TTI trung bình theo khung giờ 30 phút — tính trên MỌI ${tkReadingWord()} (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.`
+      : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.',
+  });
+}
+
+// renderTkDaySlotChart: the same time-of-day chart, but over ONE day only
+// (the bar clicked in the per-day chart above) instead of summed across
+// the whole range.
+function renderTkDaySlotChart(tl) {
+  _tkDaySlotChart = tkDrawSlotChart(tl, _tkDaySlotChart, {
+    canvas: 'tkDaySlotChart', hint: 'tkDaySlotHint', legend: 'tkDaySlotLegend', clickable: false,
+    hintText: isAvg => isAvg
+      ? `TTI trung bình theo khung giờ 30 phút — chỉ tính các ${tkReadingWord()} của RIÊNG ngày này.`
+      : 'Số lần đạt mức ùn đã chọn theo khung giờ 30 phút — chỉ tính dữ liệu của RIÊNG ngày này (biểu đồ khung giờ phía trên là cộng dồn cả khoảng).',
+  });
+}
+
+// tkDrawSlotChart draws one 48-slot time-of-day bar chart for tl into
+// cfg.canvas, replacing prev, and returns the new Chart.
+function tkDrawSlotChart(tl, prev, cfg) {
+  if (prev) prev.destroy();
 
   const isAvg = tkTimelineMetric() === 'avgTti';
-  document.getElementById('tkTimelineHint').textContent = isAvg
-    ? `TTI trung bình theo khung giờ 30 phút — tính trên MỌI ${tkReadingWord()} (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.`
-    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.';
+  document.getElementById(cfg.hint).textContent = cfg.hintText(isAvg);
 
   const labels = tl.slots.map(s => s.label.split('-')[0]);
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
   const values = tl.slots.map(s => isAvg ? s.avgTti : s.count);
   const colors = isAvg ? tkLosBarColors(values, tl.slots.map(s => s.readingCount)) : '#ef4444';
-  document.getElementById('tkTimelineLegend').innerHTML = isAvg ? tkLosLegendHtml(true) : '';
-  _tkTimelineChart = new Chart(document.getElementById('tkTimelineChart'), {
+  document.getElementById(cfg.legend).innerHTML = isAvg ? tkLosLegendHtml(true) : '';
+  return new Chart(document.getElementById(cfg.canvas), {
     type: 'bar',
     data: { labels, datasets: [{ data: values, backgroundColor: colors, borderRadius: 3, maxBarThickness: 14 }] },
     plugins: isAvg ? [tkLosLinesPlugin] : [],
     options: {
       responsive: true, maintainAspectRatio: false,
       onClick: (evt, elements) => {
-        if (!elements.length) return;
+        if (!cfg.clickable || !elements.length) return;
         tkShowTimelineSlotDetail(tl.slots[elements[0].index]);
       },
-      onHover: (evt, elements) => { evt.native.target.style.cursor = elements.length ? 'pointer' : ''; },
+      onHover: (evt, elements) => { evt.native.target.style.cursor = cfg.clickable && elements.length ? 'pointer' : ''; },
       plugins: {
         legend: { display: false },
         tooltip: {
@@ -1753,6 +1800,62 @@ function tkDayLabel(d, short) {
   return weekday ? `${dd}/${m} - ${weekday}` : `${dd}/${m}`;
 }
 
+// tkSelectDay / tkLoadDaySlots / tkClearDay: the per-day chart's click —
+// a time-of-day chart for that single calendar day. Days are the server's
+// (Vietnam, UTC+7) calendar days, so the request spans that day in +07:00,
+// whatever the browser's own timezone is.
+function tkSelectDay(date) {
+  _tkSelectedDay = date;
+  tkHighlightDay();
+  tkLoadDaySlots(date);
+  document.getElementById('tkDaySlotBox').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function tkLoadDaySlots(date) {
+  const a = _tkTimelineArea, layerId = document.getElementById('tkLayer').value;
+  if (!a || !layerId) return;
+  _tkSelectedDay = date;
+  const gen = ++_tkDaySlotGen;
+  const day = (_tkCurrentTimeline && _tkCurrentTimeline.days.find(d => d.date === date)) || { date, weekday: '' };
+  const [y, m, dd] = date.split('-');
+  document.getElementById('tkDaySlotBox').style.display = '';
+  document.getElementById('tkDaySlotTitle').textContent = `🕐 Chi tiết theo khung giờ — ngày ${dd}/${m}/${y}${day.weekday ? ' - ' + day.weekday : ''}`;
+  const statusEl = document.getElementById('tkDaySlotStatus');
+  statusEl.textContent = 'Đang tải...';
+  try {
+    const tl = await apiFetch(tkTimelineUrl(a, layerId, new Date(`${date}T00:00:00+07:00`), new Date(`${date}T23:59:59+07:00`)));
+    if (gen !== _tkDaySlotGen) return; // a newer click superseded this one
+    _tkDaySlotTl = tl;
+    renderTkDaySlotChart(tl);
+    const total = tl.slots.reduce((sum, x) => sum + x.count, 0);
+    const readings = tl.slots.reduce((sum, x) => sum + x.readingCount, 0);
+    statusEl.textContent = !readings
+      ? 'Không có dữ liệu trong ngày này'
+      : `✓ ${total.toLocaleString('vi-VN')} lần ùn trong ngày (${readings.toLocaleString('vi-VN')} ${tkReadingWord()})`;
+  } catch (e) {
+    if (gen === _tkDaySlotGen) statusEl.textContent = '✗ Lỗi: ' + e.message;
+  }
+}
+
+function tkClearDay() {
+  _tkDaySlotGen++;
+  _tkSelectedDay = null;
+  _tkDaySlotTl = null;
+  if (_tkDaySlotChart) { _tkDaySlotChart.destroy(); _tkDaySlotChart = null; }
+  const box = document.getElementById('tkDaySlotBox');
+  if (box) box.style.display = 'none';
+  tkHighlightDay(); // drop the highlight
+}
+
+// tkHighlightDay outlines the selected day's bar in place — NOT by
+// re-creating the chart, which would destroy it inside its own click
+// handler.
+function tkHighlightDay() {
+  if (!_tkDayChart || !_tkCurrentTimeline) return;
+  _tkDayChart.data.datasets[0].borderWidth = _tkCurrentTimeline.days.map(d => d.date === _tkSelectedDay ? 2.5 : 0);
+  _tkDayChart.update('none');
+}
+
 // renderTkDayChart — the NEW chart this request adds beyond tti-suggest's
 // own timeline: one bar per CALENDAR day across the whole chosen range
 // (tl.days, already zero-filled server-side for days with no matching
@@ -1762,8 +1865,8 @@ function renderTkDayChart(tl) {
 
   const isAvg = tkTimelineMetric() === 'avgTti';
   document.getElementById('tkDayChartHint').textContent = isAvg
-    ? `TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI ${tkReadingWord()} trong ngày đó.`
-    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn.';
+    ? `TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI ${tkReadingWord()} trong ngày đó. Bấm vào 1 cột để xem chi tiết theo khung giờ của riêng ngày đó.`
+    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết theo khung giờ của riêng ngày đó.';
 
   const labels = tl.days.map(d => tkDayLabel(d, true));
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
@@ -1773,10 +1876,15 @@ function renderTkDayChart(tl) {
   document.getElementById('tkDayLegend').innerHTML = isAvg ? tkLosLegendHtml(true) : '';
   _tkDayChart = new Chart(document.getElementById('tkDayChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: values, backgroundColor: colors, borderRadius: 3, maxBarThickness: 24 }] },
+    data: { labels, datasets: [{
+      data: values, backgroundColor: colors, borderRadius: 3, maxBarThickness: 24,
+      borderWidth: tl.days.map(d => d.date === _tkSelectedDay ? 2.5 : 0), borderColor: txt,
+    }] },
     plugins: isAvg ? [tkLosLinesPlugin] : [],
     options: {
       responsive: true, maintainAspectRatio: false,
+      onClick: (evt, elements) => { if (elements.length) tkSelectDay(tl.days[elements[0].index].date); },
+      onHover: (evt, elements) => { evt.native.target.style.cursor = elements.length ? 'pointer' : ''; },
       plugins: {
         legend: { display: false },
         tooltip: {
