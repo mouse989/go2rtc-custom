@@ -194,6 +194,13 @@
         </label>
         <span id="tkLegStatus" style="font-size:.76rem;color:var(--text-muted)"></span>
       </div>
+      <div class="tk-row" id="tkFlowRow" style="display:none">
+        <label style="display:inline-flex;align-items:center;gap:.35rem;white-space:normal;color:var(--text)" title="Bảng khu vực tính một đường Flow vào khu vực nếu ĐIỂM ĐẦU của nó nằm trong vùng GIS. Bật mục này để vẽ cả đường Flow thật (theo hình dạng đường), cắt theo GIS: nét liền = đoạn nằm trong vùng GIS, nét đứt = đoạn nằm ngoài vùng GIS.">
+          <input type="checkbox" id="tkShowFlowLinks" checked onchange="tkFlowToggle()">
+          🛰 Vẽ dữ liệu Flow thật (cắt theo GIS: nét liền = trong vùng GIS, nét đứt = NGOÀI vùng GIS)
+        </label>
+        <span id="tkFlowStatus" style="font-size:.76rem;color:var(--text-muted)"></span>
+      </div>
       <div id="tkStatus" style="font-size:.78rem;color:var(--text-muted)"></div>
       <div id="tkDataQuality" style="font-size:.76rem;color:var(--text-muted);margin-top:.3rem"></div>
 
@@ -245,6 +252,24 @@
           <button class="btn btn-secondary btn-sm" onclick="tkGoToPageRelative(1)" title="Trang sau">›</button>
           <button class="btn btn-secondary btn-sm" onclick="tkGoToPage(Infinity)" title="Trang cuối">»</button>
         </span>
+      </div>
+    </div>
+
+    <div class="tk-section" id="tkTailsSection" style="display:none">
+      <h3>🧭 Đoạn NGOÀI vùng GIS của các đường đi qua vùng GIS</h3>
+      <p class="tk-hint">
+        Các đường Flow có một phần nằm trong vùng GIS đã vẽ nhưng còn kéo dài ra ngoài (vd dữ liệu thật là A–B–C, GIS chỉ vẽ A–B thì
+        B–C nằm ở đây). Số liệu ở bảng khu vực vẫn tính theo điểm đầu của đường như cũ; TTI/LOS ở đây là của cả đường.
+        Bấm 1 dòng để xem đoạn đó trên bản đồ; "➕ Lớp GIS" để thêm đoạn ngoài vào GIS.
+      </p>
+      <div id="tkTailsStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.4rem"></div>
+      <div style="overflow-x:auto">
+        <table class="tk-table">
+          <thead><tr>
+            <th>Đường</th><th>Đoạn ngoài vùng</th><th>Đi qua khu vực</th><th>Số lần ùn</th><th>TTI TB</th><th>Mức LOS</th><th>Lần cuối ùn</th><th></th>
+          </tr></thead>
+          <tbody id="tkTailsBody"></tbody>
+        </table>
       </div>
     </div>
 
@@ -460,6 +485,8 @@ function tkSourceChange() {
   document.getElementById('tkTableTitle').textContent = routing ? '📍 TTI theo khu vực (Routing)' : '📍 Điểm nóng theo dõi TTI (Flow)';
   document.getElementById('tkOutsideRow').style.display = routing ? 'none' : '';
   document.getElementById('tkLegModeRow').style.display = routing ? '' : 'none';
+  document.getElementById('tkFlowRow').style.display = routing ? 'none' : '';
+  if (routing) tkClearFlowLinks();
   if (!routing) document.getElementById('tkLegStatus').textContent = '';
   if (routing && document.getElementById('tkShowOutside').checked) {
     document.getElementById('tkShowOutside').checked = false;
@@ -709,6 +736,7 @@ async function loadThongKe() {
     renderTkRawLayer();
     renderTkRoutesLayer();
     renderTkLegend();
+    if (!routing) loadTkFlowLinks(); // real geometry, cut by GIS — fills in after the table
     if (!routing && document.getElementById('tkShowOutside').checked) await loadThongKeOutside();
   } catch (e) {
     statusEl.textContent = '✗ Lỗi: ' + e.message;
@@ -790,6 +818,7 @@ async function initTkMap() {
       paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-opacity': .9 },
     });
     _tkMap.on('click', 'tk-zones-fill', e => {
+      if (_tkFlowLinks.length && tkFlowHit(e)) return;
       const id = e.features[0].properties.id;
       if (id) tkShowAreaOnMap(id, e.lngLat);
     });
@@ -816,6 +845,7 @@ async function initTkMap() {
     });
     for (const id of ['tk-raw-lines-layer', 'tk-raw-points-layer']) {
       _tkMap.on('click', id, e => {
+        if (_tkFlowLinks.length && tkFlowHit(e)) return;
         const fid = e.features[0].properties.id;
         if (fid) tkShowAreaOnMap(fid, e.lngLat);
       });
@@ -857,6 +887,25 @@ async function initTkMap() {
     _tkMap.on('mouseenter', 'tk-routes-line', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
     _tkMap.on('mouseleave', 'tk-routes-line', () => { _tkMap.getCanvas().style.cursor = ''; });
 
+    // tk-flow-links: real Flow link geometry cut by the GIS — solid inside
+    // a zone, dashed outside every zone (Flow source; see loadTkFlowLinks).
+    _tkMap.addSource('tk-flow-links', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
+    _tkMap.addLayer({
+      id: 'tk-flow-in', type: 'line', source: 'tk-flow-links', filter: ['==', ['get', 'inside'], 1],
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': ['get', 'color'], 'line-width': 5, 'line-opacity': .95 },
+    });
+    _tkMap.addLayer({
+      id: 'tk-flow-out', type: 'line', source: 'tk-flow-links', filter: ['==', ['get', 'inside'], 0],
+      layout: { 'line-join': 'round', 'line-cap': 'butt' },
+      paint: { 'line-color': ['get', 'color'], 'line-width': 4, 'line-opacity': .95, 'line-dasharray': [1.6, 1.2] },
+    });
+    for (const id of ['tk-flow-in', 'tk-flow-out']) {
+      _tkMap.on('click', id, tkOnFlowClick);
+      _tkMap.on('mouseenter', id, () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
+      _tkMap.on('mouseleave', id, () => { _tkMap.getCanvas().style.cursor = ''; });
+    }
+
     // tk-legs: "🧩 Phân tích từng chặng" — each leg colored by its own TTI.
     _tkMap.addSource('tk-legs', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
     _tkMap.addLayer({
@@ -883,6 +932,7 @@ async function initTkMap() {
     renderTkRawLayer();
     renderTkOutsideLayer();
     renderTkRoutesLayer();
+    tkSetFlowLinksData();
   } catch (e) {
     console.error('[thong-ke] initTkMap failed', e);
   }
@@ -1355,6 +1405,172 @@ function tkSelectLeg(leg) {
   }
   if (_tkTimelineArea) tkLoadTimeline(_tkTimelineArea);
 }
+
+// ── Dữ liệu Flow THẬT, đã cắt theo GIS ───────────────────────────────
+// The zone table counts a Flow link toward a zone by its FIRST point, so a
+// link running A→B→C with only A–B drawn as GIS used to show just A–B on
+// the map while B–C was counted but invisible. This draws every Flow link
+// that touches the layer along its real road geometry, cut by the GIS:
+// solid where it lies inside a zone, dashed where it lies outside every
+// zone — and lists those outside stretches below, so the GIS can be
+// widened to cover them. (Each piece shows its link's own TTI.)
+let _tkFlowLinks = [];
+let _tkFlowKey = '';
+let _tkFlowGen = 0;
+let _tkFlowPopup = null;
+let _tkFlowTails = []; // [{link, piece, id}] outside stretches worth listing
+const TK_FLOW_TAIL_MIN_M = 50;
+const TK_FLOW_TAIL_MAX_ROWS = 100;
+
+function tkFlowEnabled() { return !tkIsRouting() && document.getElementById('tkShowFlowLinks').checked; }
+
+function tkZoneLabel(id) {
+  const a = _tkAreas.find(x => x.featureId === id);
+  return a ? (a.label || '(chưa đặt tên)') : '';
+}
+
+async function loadTkFlowLinks() {
+  const statusEl = document.getElementById('tkFlowStatus');
+  if (!tkFlowEnabled()) { tkClearFlowLinks(); return; }
+  const layerId = document.getElementById('tkLayer').value;
+  const range = tkRangeOrNull();
+  if (!layerId || !range) return;
+  const qs = new URLSearchParams({
+    layerId, from: range.from.toISOString(), to: range.to.toISOString(),
+    minTti: document.getElementById('tkMinTti').value,
+  });
+  const gen = ++_tkFlowGen;
+  statusEl.textContent = 'Đang tải dữ liệu Flow thật...';
+  try {
+    const rep = await apiFetch('/api/thong-ke/gis-flow-links?' + qs.toString());
+    if (gen !== _tkFlowGen) return;
+    _tkFlowLinks = (rep && rep.links) || [];
+    _tkFlowKey = qs.toString();
+    const outside = _tkFlowLinks.reduce((s, l) => s + (l.outsideM || 0), 0);
+    statusEl.textContent = _tkFlowLinks.length
+      ? `✓ ${_tkFlowLinks.length.toLocaleString('vi-VN')} đường đi qua vùng GIS — ${(outside / 1000).toFixed(1)} km nằm ngoài vùng GIS${rep.truncated ? ' (đã cắt bớt, chỉ hiện các đường ùn nhiều nhất)' : ''}`
+      : 'Không có dữ liệu Flow nào đi qua vùng GIS trong khoảng này';
+  } catch (e) {
+    if (gen !== _tkFlowGen) return;
+    _tkFlowLinks = [];
+    statusEl.textContent = '✗ Lỗi tải dữ liệu Flow thật: ' + e.message;
+  }
+  tkSetFlowLinksData();
+  renderTkFlowTails();
+}
+
+function tkClearFlowLinks() {
+  _tkFlowGen++;
+  _tkFlowLinks = [];
+  _tkFlowKey = '';
+  document.getElementById('tkFlowStatus').textContent = '';
+  tkSetFlowLinksData();
+  renderTkFlowTails();
+}
+
+function tkFlowToggle() {
+  if (tkFlowEnabled()) loadTkFlowLinks(); else tkClearFlowLinks();
+}
+
+function tkSetFlowLinksData() {
+  if (!_tkMapLoaded) return;
+  const features = [];
+  _tkFlowLinks.forEach((l, li) => (l.pieces || []).forEach((p, pi) => {
+    if (!p.line || p.line.length < 2) return;
+    features.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: p.line },
+      properties: { li, pi, inside: p.inside ? 1 : 0, color: tkLosColor(l.losLabel) } });
+  }));
+  _tkMap.getSource('tk-flow-links').setData({ type: 'FeatureCollection', features });
+}
+
+function tkFlowLinkPopupHtml(l, p) {
+  const row = (k, v) => `<div style="font-size:.8rem;color:#333">${k}: <strong>${v}</strong></div>`;
+  const zones = (l.zoneIds || []).map(tkZoneLabel).filter(Boolean).map(escHtml).join(', ');
+  return `<div style="font-family:sans-serif;line-height:1.6;min-width:190px">
+    <div style="font-size:.85rem;font-weight:700;color:#111">${escHtml(l.description || '(chưa rõ tên đường)')}</div>
+    <div style="font-size:.78rem;color:${p.inside ? '#166534' : '#b45309'}">${p.inside
+      ? `Đoạn này nằm TRONG vùng GIS${p.featureId && tkZoneLabel(p.featureId) ? ': ' + escHtml(tkZoneLabel(p.featureId)) : ''} · ${tkFmtLen(p.lengthM)}`
+      : `Đoạn này nằm NGOÀI vùng GIS · ${tkFmtLen(p.lengthM)}`}</div>
+    ${row('TTI TB của cả đường', l.avgTti.toFixed(2))}
+    ${row('Mức LOS', escHtml(l.losLabel || '—'))}
+    ${row('Số lần ùn', `${l.congestedCount} / ${l.scanCount} lượt quét`)}
+    <div style="font-size:.76rem;color:#666">Cả đường: ${tkFmtLen(l.lengthM)} (trong GIS ${tkFmtLen(l.insideM)}, ngoài ${tkFmtLen(l.outsideM)})${zones ? ' · đi qua: ' + zones : ''}</div>
+  </div>`;
+}
+
+function tkFlowHit(e) {
+  return _tkMap.queryRenderedFeatures(e.point, { layers: ['tk-flow-in', 'tk-flow-out'] }).length > 0;
+}
+
+function tkOnFlowClick(e) {
+  const pr = e.features[0].properties;
+  const l = _tkFlowLinks[pr.li], p = l && l.pieces[pr.pi];
+  if (!p) return;
+  if (_tkFlowPopup) { _tkFlowPopup.remove(); _tkFlowPopup = null; }
+  if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
+  _tkFlowPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '300px' })
+    .setLngLat(e.lngLat).setHTML(tkFlowLinkPopupHtml(l, p)).addTo(_tkMap);
+}
+
+// ── Bảng: các đoạn NGOÀI vùng GIS của những đường đi qua vùng GIS ─────
+
+function renderTkFlowTails() {
+  const sec = document.getElementById('tkTailsSection');
+  const tails = [];
+  _tkFlowLinks.forEach((l, li) => (l.pieces || []).forEach((p, pi) => {
+    if (!p.inside && p.lengthM >= TK_FLOW_TAIL_MIN_M) tails.push({ l, p, li, pi });
+  }));
+  tails.sort((a, b) => b.l.congestedCount - a.l.congestedCount || b.p.lengthM - a.p.lengthM);
+  _tkFlowTails = tails;
+  sec.style.display = tkFlowEnabled() && _tkFlowLinks.length ? '' : 'none';
+  const tbody = document.getElementById('tkTailsBody');
+  document.getElementById('tkTailsStatus').textContent = tails.length > TK_FLOW_TAIL_MAX_ROWS
+    ? `${tails.length.toLocaleString('vi-VN')} đoạn — hiện ${TK_FLOW_TAIL_MAX_ROWS} đoạn của các đường ùn nhiều nhất`
+    : `${tails.length.toLocaleString('vi-VN')} đoạn`;
+  if (!tails.length) {
+    tbody.innerHTML = '<tr><td colspan="8" class="tk-empty">Mọi đường đi qua vùng GIS đều nằm trọn trong vùng GIS (không có đoạn nào lòi ra ngoài ≥ ' + TK_FLOW_TAIL_MIN_M + ' m)</td></tr>';
+    return;
+  }
+  const isAdmin = (getUser() || {}).role === 'admin';
+  tbody.innerHTML = tails.slice(0, TK_FLOW_TAIL_MAX_ROWS).map((t, i) => {
+    const zones = (t.l.zoneIds || []).map(tkZoneLabel).filter(Boolean).map(escHtml).join(', ') || '—';
+    const lastSeen = t.l.lastSeenAt ? new Date(t.l.lastSeenAt).toLocaleString('vi-VN') : '—';
+    return `<tr data-tail="${i}" class="tk-area-row" title="Bấm để xem đoạn này trên bản đồ">
+      <td><strong>${t.l.description ? escHtml(t.l.description) : '<em style="opacity:.6">(chưa rõ tên đường)</em>'}</strong></td>
+      <td style="white-space:nowrap">${tkFmtLen(t.p.lengthM)}</td>
+      <td style="font-size:.76rem">${zones}</td>
+      <td>${t.l.congestedCount} lần</td>
+      <td style="color:var(--text-muted)">${t.l.avgTti.toFixed(2)}</td>
+      <td><span class="tk-badge" style="background:${tkLosColor(t.l.losLabel)}">${escHtml(t.l.losLabel || '—')}</span></td>
+      <td style="color:var(--text-muted);font-size:.76rem;white-space:nowrap">${lastSeen}</td>
+      <td>${isAdmin ? `<button class="btn btn-secondary btn-sm" data-action="gis" data-tail="${i}" title="Lưu đoạn ngoài vùng này thành 1 khu vực dạng tuyến trong lớp GIS, để mở rộng vùng theo dõi và tự sinh tuyến TTI cho nó">➕ Lớp GIS</button>` : ''}</td>
+    </tr>`;
+  }).join('');
+}
+
+document.getElementById('tkTailsBody').addEventListener('click', e => {
+  const btn = e.target.closest('[data-action="gis"]');
+  const row = e.target.closest('tr[data-tail]');
+  const t = _tkFlowTails[Number((btn || row || {}).dataset?.tail)];
+  if (!t) return;
+  if (btn) {
+    openAddToGisLayerDialog(`${t.l.description || 'Đoạn đường'} (đoạn ngoài vùng GIS)`, t.p.line);
+    return;
+  }
+  if (!_tkMapLoaded) return;
+  let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+  t.p.line.forEach(([lng, lat]) => {
+    minLat = Math.min(minLat, lat); maxLat = Math.max(maxLat, lat);
+    minLng = Math.min(minLng, lng); maxLng = Math.max(maxLng, lng);
+  });
+  _tkMap.fitBounds([[minLng, minLat], [maxLng, maxLat]], { padding: 100, maxZoom: 17, duration: 600 });
+  document.getElementById('tkMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (_tkFlowPopup) { _tkFlowPopup.remove(); _tkFlowPopup = null; }
+  if (_tkPopup) { _tkPopup.remove(); _tkPopup = null; }
+  const mid = t.p.line[Math.floor(t.p.line.length / 2)];
+  _tkFlowPopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '300px' })
+    .setLngLat(mid).setHTML(tkFlowLinkPopupHtml(t.l, t.p)).addTo(_tkMap);
+});
 
 // ── Điểm nóng NGOÀI danh sách GIS ────────────────────────────────────
 // "tích chọn những điểm không nằm trong bộ lọc GIS, sẽ được thống kê

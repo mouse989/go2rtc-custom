@@ -23,6 +23,37 @@ func registerGisStatsHandlers() {
 	http.HandleFunc("/api/traffic/gis-crossing-roads", handleGisCrossingRoads)
 	http.HandleFunc("/api/thong-ke/gis-routing-legs", handleThongKeGisRoutingLegs)
 	http.HandleFunc("/api/thong-ke/gis-routing-leg-matrix", handleThongKeGisRoutingLegMatrix)
+	http.HandleFunc("/api/thong-ke/gis-flow-links", handleThongKeGisFlowLinks)
+}
+
+// handleThongKeGisFlowLinks  GET /api/thong-ke/gis-flow-links
+//
+//	?layerId=&from=&to=&minTti=
+//
+// The real Flow link geometry of every link touching the layer's zones,
+// cut into inside-a-zone / outside-every-zone pieces — see
+// computeGisFlowLinks.
+func handleThongKeGisFlowLinks(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	if q.Get("layerId") == "" {
+		http.Error(w, "layerId is required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	report, err := computeGisFlowLinks(q.Get("layerId"), from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, report)
 }
 
 // handleThongKeGisRoutingLegs  GET /api/thong-ke/gis-routing-legs
