@@ -1588,6 +1588,7 @@ document.getElementById('tkTailsBody').addEventListener('click', e => {
 // ttsShowHotspotOnMap), backed by /api/thong-ke/gis-outside-hotspots.
 
 let _tkOutsideHotspots = [];
+let _tkOutsideGridRadiusLoaded = '100'; // radius the list was grouped with — the charts must use the same
 
 function tkOutsideEnabledChange() {
   const enabled = document.getElementById('tkShowOutside').checked;
@@ -1624,6 +1625,7 @@ async function loadThongKeOutside() {
     });
     const report = await apiFetch('/api/thong-ke/gis-outside-hotspots?' + qs.toString()) || {};
     _tkOutsideHotspots = report.hotspots || [];
+    _tkOutsideGridRadiusLoaded = qs.get('gridRadiusM');
     statusEl.textContent = `✓ ${_tkOutsideHotspots.length.toLocaleString('vi-VN')} nhóm điểm ngoài danh sách GIS`;
     renderTkOutsideTable();
     renderTkOutsideLayer();
@@ -1702,7 +1704,12 @@ let _tkOutsidePopup = null;
 
 function tkShowOutsideOnMap(key) {
   const h = _tkOutsideHotspots.find(x => x.key === key);
-  if (!h || !_tkMapLoaded) return;
+  if (!h) return;
+  // The charts below the map (by time of day + by day) don't depend on it.
+  tkLoadTimeline({ outside: true, key: h.key, regionName: h.regionName, gridRadiusM: _tkOutsideGridRadiusLoaded,
+    label: `${h.mergedRoadNames && h.mergedRoadNames.length > 1 ? h.mergedRoadNames.join(' + ') : (h.description || '(chưa rõ tên đường)')} (ngoài danh sách GIS)`,
+    routes: [], routeCount: 0 });
+  if (!_tkMapLoaded) return;
   const coords = tkOutsideLineCoords(h);
   let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
   coords.forEach(([lng, lat]) => {
@@ -1838,6 +1845,13 @@ function tkCloseTimeline() {
 // leg) over [from, to] — shared by the whole-range charts and the
 // single-day chart, so both always apply the same filters.
 function tkTimelineUrl(a, layerId, from, to) {
+  if (a.outside) { // one group of the "ngoài danh sách GIS" list
+    return '/api/thong-ke/gis-outside-timeline?' + new URLSearchParams({
+      layerId, region: a.regionName, key: a.key, gridRadiusM: String(a.gridRadiusM),
+      from: from.toISOString(), to: to.toISOString(),
+      minTti: document.getElementById('tkMinTti').value,
+    }).toString();
+  }
   const qs = new URLSearchParams({
     layerId, featureId: a.featureId,
     from: from.toISOString(), to: to.toISOString(),

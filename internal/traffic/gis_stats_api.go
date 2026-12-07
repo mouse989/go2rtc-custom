@@ -24,6 +24,37 @@ func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-routing-legs", handleThongKeGisRoutingLegs)
 	http.HandleFunc("/api/thong-ke/gis-routing-leg-matrix", handleThongKeGisRoutingLegMatrix)
 	http.HandleFunc("/api/thong-ke/gis-flow-links", handleThongKeGisFlowLinks)
+	http.HandleFunc("/api/thong-ke/gis-outside-timeline", handleThongKeGisOutsideTimeline)
+}
+
+// handleThongKeGisOutsideTimeline  GET /api/thong-ke/gis-outside-timeline
+//
+//	?layerId=&region=&key=&gridRadiusM=&from=&to=&minTti=
+//
+// Time-of-day + per-day charts for one group of the outside-GIS hotspot
+// list (region/key/gridRadiusM as that list returned/used them).
+func handleThongKeGisOutsideTimeline(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	if q.Get("layerId") == "" || q.Get("key") == "" {
+		http.Error(w, "layerId and key are required", http.StatusBadRequest)
+		return
+	}
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	gridRadiusM, _ := strconv.ParseFloat(q.Get("gridRadiusM"), 64)
+	tl, err := computeGisOutsideTimeline(q.Get("layerId"), q.Get("region"), q.Get("key"), from, to, minTTI, gridRadiusM)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, tl)
 }
 
 // handleThongKeGisFlowLinks  GET /api/thong-ke/gis-flow-links

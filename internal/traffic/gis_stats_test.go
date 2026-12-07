@@ -455,3 +455,65 @@ func TestComputeGisStatsCountsOncePerCyclePerZone(t *testing.T) {
 		t.Errorf("day 2026-12-05 = %+v, want count 4 / zoneCount 2", day)
 	}
 }
+
+// The Thống kê "ngoài danh sách GIS" charts: a road that has rows both inside
+// a GIS zone and outside it must chart ONLY its outside rows (exactly what the
+// outside list counted), with a zero-filled per-day series.
+func TestComputeGisOutsideTimelineChartsOnlyOutsideRows(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+	prevGap := flowCycleGap
+	flowCycleGap = func() time.Duration { return 7*time.Minute + 30*time.Second }
+	defer func() { flowCycleGap = prevGap }()
+
+	layer := &gis.Layer{Name: "28 điểm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	zone := &gis.Feature{LayerID: layer.ID, Label: "Khu 1", Kind: gis.FeatureKindPoint, Lat: 10.80, Lng: 106.70, RadiusM: 150}
+	if err := gis.CreateFeature(zone); err != nil {
+		t.Fatalf("CreateFeature: %v", err)
+	}
+
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC) // 15:00 Vietnam → slot 30
+	for i := 0; i < 3; i++ {
+		at := base.Add(time.Duration(i) * 30 * time.Minute)
+		// the same road, first point INSIDE the zone — must not be charted
+		seedFlowScan(t, "Quận X", "Đường Dài", at, 2.0, 8.0, 8.5, 10.80001, 106.70001, 10.80101, 106.70101)
+		// the same road, first point far OUTSIDE — charted (2 links per scan)
+		seedFlowScan(t, "Quận X", "Đường Dài", at, 2.0, 8.0, 8.5, 10.90, 106.90, 10.901, 106.901)
+		seedFlowScan(t, "Quận X", "Đường Dài", at.Add(10*time.Second), 2.0, 8.0, 8.5, 10.9001, 106.9001, 10.9011, 106.9011)
+	}
+
+	from, to := base.Add(-time.Hour), base.Add(24*time.Hour)
+	rep, err := computeGisOutsideHotspots(layer.ID, from, to, 0, 0, 0, 0, 0)
+	if err != nil || len(rep.Hotspots) != 1 {
+		t.Fatalf("outside hotspots = %+v, err %v; want exactly 1", rep, err)
+	}
+	h := rep.Hotspots[0]
+
+	tl, err := computeGisOutsideTimeline(layer.ID, h.RegionName, h.Key, from, to, 0, 0)
+	if err != nil {
+		t.Fatalf("computeGisOutsideTimeline: %v", err)
+	}
+	total, zoneTotal := 0, 0
+	for _, s := range tl.Slots {
+		total += s.Count
+		zoneTotal += s.ZoneCount
+	}
+	if total != h.CongestedCount || total != 6 {
+		t.Errorf("charted %d congested rows, hotspot list says %d, want 6 (the inside rows must be excluded)", total, h.CongestedCount)
+	}
+	if zoneTotal != 3 {
+		t.Errorf("per-cycle total = %d, want 3 (one per scan cycle)", zoneTotal)
+	}
+	if len(tl.Days) < 2 || tl.Days[0].Date != "2026-12-05" {
+		t.Fatalf("days = %+v, want a zero-filled series starting 2026-12-05", tl.Days)
+	}
+	if tl.Days[0].Count != 6 || tl.Days[0].ZoneCount != 3 || tl.Days[0].ReadingCount != 6 {
+		t.Errorf("day 1 = %+v, want count 6 / zoneCount 3 / readings 6", tl.Days[0])
+	}
+	if _, err := computeGisOutsideTimeline("nope", h.RegionName, h.Key, from, to, 0, 0); err == nil {
+		t.Error("want an error for an unknown layer")
+	}
+}
