@@ -41,10 +41,18 @@ type GisAreaStat struct {
 	Lng  float64      `json:"lng,omitempty"`
 	Line [][2]float64 `json:"line,omitempty"`
 
-	ScanCount      int     `json:"scanCount"`
-	CongestedCount int     `json:"congestedCount"`
-	AvgJamFactor   float64 `json:"avgJamFactor"`
-	AvgTTI         float64 `json:"avgTti"`
+	// ScanCount/CongestedCount count every Flow LINK reading separately: a
+	// zone covering 5 links that are all congested in one scan adds 5.
+	ScanCount      int `json:"scanCount"`
+	CongestedCount int `json:"congestedCount"`
+	// ZoneScanCount/ZoneCongestedCount count per collection cycle instead
+	// (flowCycleIDs): a cycle in which the zone had any link reading counts
+	// once, and counts as congested once when ANY of its links reached
+	// minTTI — "nhiều link/điểm trong 1 lần scan chỉ đếm 1 lần".
+	ZoneScanCount      int     `json:"zoneScanCount"`
+	ZoneCongestedCount int     `json:"zoneCongestedCount"`
+	AvgJamFactor       float64 `json:"avgJamFactor"`
+	AvgTTI             float64 `json:"avgTti"`
 	// LOSLabel is empty ("") when ScanCount == 0 — there is no meaningful
 	// LOS band for a zone with zero captured readings in the window; the
 	// frontend shows "—" rather than misclassifying 0 as band "A".
@@ -67,6 +75,7 @@ type GisStatsReport struct {
 // change mid-scan, unlike an auto-discovered group's.
 type gisAreaAgg struct {
 	scanCount, congestedCount int
+	cycles, congestedCycles   map[int]bool // collection cycle → seen / had a congested link
 	jfSum, ttiSum             float64
 	lastCongestedAt           time.Time
 }
@@ -100,6 +109,10 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 		return report, nil
 	}
 
+	cycleOf, err := flowCycleIDs(from, to)
+	if err != nil {
+		return nil, err
+	}
 	fromStr, toStr := from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
 	rows, err := flowCaptureDB.Query(`
 		SELECT fsc.scanned_at, fs.jam_factor, fs.tti_fused, fs.first_lat, fs.first_lng
@@ -130,13 +143,16 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 		}
 		a := aggs[feat.ID]
 		if a == nil {
-			a = &gisAreaAgg{}
+			a = &gisAreaAgg{cycles: map[int]bool{}, congestedCycles: map[int]bool{}}
 			aggs[feat.ID] = a
 		}
 		a.scanCount++
 		a.jfSum += jamFactor
 		a.ttiSum += ttiFused
+		cycle := cycleOf[scannedAtStr]
+		a.cycles[cycle] = true
 		if ttiFused >= minTTI {
+			a.congestedCycles[cycle] = true
 			a.congestedCount++
 			if scannedAt.After(a.lastCongestedAt) {
 				a.lastCongestedAt = scannedAt
@@ -157,6 +173,8 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 			avgTTI := a.ttiSum / float64(a.scanCount)
 			stat.ScanCount = a.scanCount
 			stat.CongestedCount = a.congestedCount
+			stat.ZoneScanCount = len(a.cycles)
+			stat.ZoneCongestedCount = len(a.congestedCycles)
 			stat.AvgJamFactor = round2(a.jfSum / float64(a.scanCount))
 			stat.AvgTTI = round2(avgTTI)
 			stat.LOSLabel = trafficmetrics.ClassifyLOS(avgTTI, losLevels).Label
@@ -218,19 +236,24 @@ func computeGisOutsideHotspots(layerID string, from, to time.Time, minTTI float6
 // 30-minute slot, for that slot's own drill-down once clicked — see
 // tti_suggest.go's HotspotTimelineDayCount (identical shape).
 type GisAreaTimelineDayCount struct {
-	Date    string `json:"date"`
-	Weekday string `json:"weekday"`
-	Count   int    `json:"count"`
+	Date      string `json:"date"`
+	Weekday   string `json:"weekday"`
+	Count     int    `json:"count"`
+	ZoneCount int    `json:"zoneCount"`
 }
 
 // GisAreaTimelineSlot is one 30-minute time-of-day bucket (0-47, Vietnam
 // local time), summed across every day in [from, to] — see
 // tti_suggest.go's HotspotTimelineSlot (identical shape/semantics).
 type GisAreaTimelineSlot struct {
-	Slot  int                       `json:"slot"`
-	Label string                    `json:"label"`
-	Count int                       `json:"count"`
-	ByDay []GisAreaTimelineDayCount `json:"byDay,omitempty"`
+	Slot  int    `json:"slot"`
+	Label string `json:"label"`
+	Count int    `json:"count"`
+	// ZoneCount is Count per collection cycle instead of per link (Flow
+	// source; see GisAreaStat.ZoneCongestedCount): a cycle counts once
+	// however many of the zone's links were congested in it.
+	ZoneCount int                       `json:"zoneCount"`
+	ByDay     []GisAreaTimelineDayCount `json:"byDay,omitempty"`
 
 	AvgTTI       float64 `json:"avgTti"`
 	ReadingCount int     `json:"readingCount"`
@@ -247,6 +270,8 @@ type GisAreaTimelineDay struct {
 	Date    string `json:"date"`
 	Weekday string `json:"weekday"`
 	Count   int    `json:"count"` // số lần đạt mức ùn (TTI >= minTTI) trong ngày
+	// ZoneCount: same, counted per collection cycle (see GisAreaTimelineSlot.ZoneCount).
+	ZoneCount int `json:"zoneCount"`
 
 	AvgTTI       float64 `json:"avgTti"` // TB trên MỌI lượt quét khớp trong ngày, không chỉ các lượt đạt mức ùn
 	ReadingCount int     `json:"readingCount"`
@@ -318,6 +343,13 @@ func computeGisAreaTimeline(layerID, featureID string, from, to time.Time, minTT
 		return tl, nil
 	}
 
+	cycleOf, err := flowCycleIDs(from, to)
+	if err != nil {
+		return nil, err
+	}
+	// congestedAt: collection cycle → earliest scan time among its
+	// congested link rows; the cycle is bucketed (slot, day) by that time.
+	congestedAt := map[int]time.Time{}
 	fromStr, toStr := from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
 	rows, err := flowCaptureDB.Query(`
 		SELECT fsc.scanned_at, fs.tti_fused, fs.first_lat, fs.first_lng
@@ -365,6 +397,9 @@ func computeGisAreaTimeline(layerID, featureID string, from, to time.Time, minTT
 		if ttiFused < minTTI {
 			continue
 		}
+		if cyc := cycleOf[scannedAtStr]; scannedAt.Before(congestedAt[cyc]) || congestedAt[cyc].IsZero() {
+			congestedAt[cyc] = scannedAt
+		}
 		tl.Slots[slot].Count++
 		if dayCounts[slot] == nil {
 			dayCounts[slot] = map[string]int{}
@@ -376,6 +411,20 @@ func computeGisAreaTimeline(layerID, featureID string, from, to time.Time, minTT
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate timeline rows: %w", err)
+	}
+
+	zoneDayCounts := make([]map[string]int, 48) // slot -> date -> congested cycles
+	for _, at := range congestedAt {
+		local := at.In(vnLocation)
+		slot, dateStr := local.Hour()*2+local.Minute()/30, local.Format("2006-01-02")
+		tl.Slots[slot].ZoneCount++
+		if zoneDayCounts[slot] == nil {
+			zoneDayCounts[slot] = map[string]int{}
+		}
+		zoneDayCounts[slot][dateStr]++
+		if di, ok := dayIndex[dateStr]; ok {
+			tl.Days[di].ZoneCount++
+		}
 	}
 
 	for i := range tl.Slots {
@@ -398,7 +447,7 @@ func computeGisAreaTimeline(layerID, featureID string, from, to time.Time, minTT
 			if t, err := time.ParseInLocation("2006-01-02", d, vnLocation); err == nil {
 				weekday = weekdayNamesVI[t.Weekday()]
 			}
-			byDay[i] = GisAreaTimelineDayCount{Date: d, Weekday: weekday, Count: counts[d]}
+			byDay[i] = GisAreaTimelineDayCount{Date: d, Weekday: weekday, Count: counts[d], ZoneCount: zoneDayCounts[slot][d]}
 		}
 		tl.Slots[slot].ByDay = byDay
 	}

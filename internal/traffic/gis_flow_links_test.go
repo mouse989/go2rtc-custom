@@ -1,0 +1,157 @@
+package traffic
+
+import (
+	"fmt"
+	"testing"
+	"time"
+
+	"github.com/AlexxIT/go2rtc/internal/gis"
+)
+
+// flowRawJSON builds a provider-shaped traffic/flow response with the given
+// named roads, each a polyline of [lat,lng] points.
+func flowRawJSON(roads map[string][][2]float64) []byte {
+	s := `{"sourceUpdated":"x","results":[`
+	first := true
+	for name, pts := range roads {
+		if !first {
+			s += ","
+		}
+		first = false
+		s += fmt.Sprintf(`{"location":{"description":%q,"length":1000,"shape":{"links":[{"length":1000,"points":[`, name)
+		for i, p := range pts {
+			if i > 0 {
+				s += ","
+			}
+			s += fmt.Sprintf(`{"lat":%f,"lng":%f}`, p[0], p[1])
+		}
+		s += `]}]}},"currentFlow":{"speed":2,"freeFlow":8,"jamFactor":8.5}}`
+	}
+	return []byte(s + "]}")
+}
+
+func seedFlowLinkScan(t *testing.T, at time.Time, roads map[string][][2]float64) {
+	t.Helper()
+	raw := flowRawJSON(roads)
+	results, _, err := parseFlowResults(raw)
+	if err != nil {
+		t.Fatalf("parseFlowResults: %v", err)
+	}
+	for i := range results { // recordFlowScan stores first/last from Links; add the TTI inputs
+		results[i].SpeedMps, results[i].FreeFlowMps, results[i].JamFactor = 2, 8, 8.5
+	}
+	if err := recordFlowScan("Quận X", at, "", len(raw), raw, results); err != nil {
+		t.Fatalf("recordFlowScan: %v", err)
+	}
+}
+
+// The user's case: a road runs A→B→C, the GIS segment only covers A–B. The
+// whole link is counted in the zone (first point inside), so the map must
+// draw A–B inside AND B–C outside, and report the outside stretch.
+func TestComputeGisFlowLinksSplitsLinkIntoInsideAndOutsideStretches(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "Tuyến"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	// Zone: A(10.8000,106.700) → B(10.8000,106.710) ≈ 1.09 km, 40 m buffer.
+	zone := &gis.Feature{LayerID: layer.ID, Label: "A-B", Kind: gis.FeatureKindSegment, RadiusM: 40,
+		Line: [][2]float64{{106.700, 10.8000}, {106.710, 10.8000}}}
+	if err := gis.CreateFeature(zone); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		seedFlowLinkScan(t, base.Add(time.Duration(i)*5*time.Minute), map[string][][2]float64{
+			// A → B → C: C is 1.09 km past B, outside the zone.
+			"Đường ABC": {{10.8000, 106.700}, {10.8000, 106.710}, {10.8000, 106.720}},
+			// Far away — must not appear at all.
+			"Đường Xa": {{10.9000, 106.900}, {10.9000, 106.910}},
+		})
+	}
+
+	rep, err := computeGisFlowLinks(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatalf("computeGisFlowLinks: %v", err)
+	}
+	if len(rep.Links) != 1 {
+		t.Fatalf("want exactly 1 link (the far road must be dropped), got %d: %+v", len(rep.Links), rep.Links)
+	}
+	l := rep.Links[0]
+	if l.Description != "Đường ABC" || l.ScanCount != 3 {
+		t.Errorf("link = %q scans=%d", l.Description, l.ScanCount)
+	}
+	if l.FeatureID != zone.ID {
+		t.Errorf("FeatureID = %q, want the zone (first point inside)", l.FeatureID)
+	}
+	if len(l.ZoneIDs) != 1 || l.ZoneIDs[0] != zone.ID {
+		t.Errorf("ZoneIDs = %v", l.ZoneIDs)
+	}
+	if len(l.Pieces) != 2 || !l.Pieces[0].Inside || l.Pieces[1].Inside {
+		t.Fatalf("want [inside, outside] pieces, got %+v", l.Pieces)
+	}
+	// inside ≈ A..B (+ the 40 m buffer past B) ≈ 1.1–1.15 km; outside ≈ the rest.
+	if l.InsideM < 1050 || l.InsideM > 1200 {
+		t.Errorf("InsideM = %v, want ≈ 1.1 km", l.InsideM)
+	}
+	if l.OutsideM < 1000 || l.OutsideM > 1150 {
+		t.Errorf("OutsideM = %v, want ≈ 1.05 km (B–C beyond the buffer)", l.OutsideM)
+	}
+	// pieces touch: the inside piece ends where the outside one starts.
+	in, out := l.Pieces[0].Line, l.Pieces[1].Line
+	if in[len(in)-1] != out[0] {
+		t.Errorf("pieces don't join: %v vs %v", in[len(in)-1], out[0])
+	}
+	if l.AvgTTI <= 0 || l.LOSLabel == "" {
+		t.Errorf("stats missing: tti=%v los=%q", l.AvgTTI, l.LOSLabel)
+	}
+}
+
+// A road that only passes THROUGH the zone (first point outside) is drawn
+// with outside / inside / outside pieces, though the zone table (first-point
+// rule) doesn't count it.
+func TestComputeGisFlowLinksThroughRoadHasOutsideEnds(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "Điểm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	zone := &gis.Feature{LayerID: layer.ID, Label: "Ngã tư", Kind: gis.FeatureKindPoint, Lat: 10.8000, Lng: 106.710, RadiusM: 150}
+	if err := gis.CreateFeature(zone); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	seedFlowLinkScan(t, base, map[string][][2]float64{
+		"Đường Xuyên": {{10.8000, 106.700}, {10.8000, 106.720}},
+	})
+	rep, err := computeGisFlowLinks(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Links) != 1 {
+		t.Fatalf("want 1 link, got %d", len(rep.Links))
+	}
+	l := rep.Links[0]
+	if l.FeatureID != "" {
+		t.Errorf("FeatureID = %q, want empty (first point is outside; the table doesn't count it)", l.FeatureID)
+	}
+	if len(l.Pieces) != 3 || l.Pieces[0].Inside || !l.Pieces[1].Inside || l.Pieces[2].Inside {
+		t.Fatalf("want [out, in, out], got %+v", l.Pieces)
+	}
+	if l.InsideM < 280 || l.InsideM > 320 {
+		t.Errorf("InsideM = %v, want ≈ 300 m (the circle's diameter)", l.InsideM)
+	}
+}
+
+func TestComputeGisFlowLinksRejectsUnknownLayer(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+	now := time.Now()
+	if _, err := computeGisFlowLinks("nope", now.Add(-time.Hour), now, 0); err == nil {
+		t.Fatal("want an error for an unknown layer")
+	}
+}
