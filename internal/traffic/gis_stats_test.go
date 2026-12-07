@@ -376,3 +376,82 @@ func TestComputeGisOutsideHotspotsRejectsUnknownLayer(t *testing.T) {
 		t.Error("expected an error for an unknown layer id, got nil")
 	}
 }
+
+// "Số lần xuất hiện theo khu vực": one collection cycle in which several
+// links of the same GIS zone are congested counts ONCE per zone
+// (ZoneCongestedCount), while the per-link count (CongestedCount) keeps
+// counting every link. The cycle's regions are scanned seconds apart (one
+// flow_scans row each) and must still fold into one cycle.
+func TestComputeGisStatsCountsOncePerCyclePerZone(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+	prevGap := flowCycleGap
+	flowCycleGap = func() time.Duration { return 7*time.Minute + 30*time.Second }
+	defer func() { flowCycleGap = prevGap }()
+
+	layer := &gis.Layer{Name: "28 điểm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatalf("CreateLayer: %v", err)
+	}
+	zone := &gis.Feature{LayerID: layer.ID, Label: "Khu 1", Kind: gis.FeatureKindPoint, Lat: 10.80, Lng: 106.70, RadiusM: 150}
+	if err := gis.CreateFeature(zone); err != nil {
+		t.Fatalf("CreateFeature: %v", err)
+	}
+
+	in := func(at time.Time, region, road string, congested bool) {
+		speed, jf := 7.5, 2.0
+		if congested {
+			speed, jf = 2.0, 8.5
+		}
+		seedFlowScan(t, region, road, at, speed, 8.0, jf, 10.80001, 106.70001, 10.80101, 106.70101)
+	}
+	base := time.Date(2026, 12, 5, 8, 0, 0, 0, time.UTC)
+	// Cycle 1 (08:00): 3 links, all congested — two from region R1, one from R2 (20 s later).
+	in(base, "R1", "Đường 1", true)
+	in(base, "R1", "Đường 2", true)
+	in(base.Add(20*time.Second), "R2", "Đường 3", true)
+	// Cycle 2 (08:30): 3 links, only one congested.
+	in(base.Add(30*time.Minute), "R1", "Đường 1", true)
+	in(base.Add(30*time.Minute), "R1", "Đường 2", false)
+	in(base.Add(30*time.Minute+20*time.Second), "R2", "Đường 3", false)
+	// Cycle 3 (09:00): nothing congested.
+	in(base.Add(time.Hour), "R1", "Đường 1", false)
+	in(base.Add(time.Hour), "R1", "Đường 2", false)
+
+	from, to := base.Add(-time.Hour), base.Add(2*time.Hour)
+	stats, err := computeGisStats(layer.ID, from, to, 0)
+	if err != nil {
+		t.Fatalf("computeGisStats: %v", err)
+	}
+	a := stats.Areas[0]
+	if a.ScanCount != 8 || a.CongestedCount != 4 {
+		t.Errorf("per-link counts = %d scans / %d congested, want 8 / 4", a.ScanCount, a.CongestedCount)
+	}
+	if a.ZoneScanCount != 3 || a.ZoneCongestedCount != 2 {
+		t.Errorf("per-zone counts = %d scans / %d congested, want 3 / 2", a.ZoneScanCount, a.ZoneCongestedCount)
+	}
+
+	tl, err := computeGisAreaTimeline(layer.ID, zone.ID, from, to, 0)
+	if err != nil {
+		t.Fatalf("computeGisAreaTimeline: %v", err)
+	}
+	// 08:00Z = 15:00 Vietnam → slot 30; 08:30Z = 15:30 → slot 31.
+	if s := tl.Slots[30]; s.Count != 3 || s.ZoneCount != 1 {
+		t.Errorf("slot 30 count/zoneCount = %d/%d, want 3/1", s.Count, s.ZoneCount)
+	}
+	if s := tl.Slots[31]; s.Count != 1 || s.ZoneCount != 1 {
+		t.Errorf("slot 31 count/zoneCount = %d/%d, want 1/1", s.Count, s.ZoneCount)
+	}
+	if bd := tl.Slots[30].ByDay; len(bd) != 1 || bd[0].Count != 3 || bd[0].ZoneCount != 1 {
+		t.Errorf("slot 30 byDay = %+v, want one day with 3/1", bd)
+	}
+	var day *GisAreaTimelineDay
+	for i := range tl.Days {
+		if tl.Days[i].Date == "2026-12-05" {
+			day = &tl.Days[i]
+		}
+	}
+	if day == nil || day.Count != 4 || day.ZoneCount != 2 {
+		t.Errorf("day 2026-12-05 = %+v, want count 4 / zoneCount 2", day)
+	}
+}

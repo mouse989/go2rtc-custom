@@ -318,6 +318,11 @@
         <label><input type="radio" name="tkTimelineMetric" value="count" checked onchange="tkTimelineMetricChange()"> Số lần ùn</label>
         <label><input type="radio" name="tkTimelineMetric" value="avgTti" onchange="tkTimelineMetricChange()"> TTI trung bình</label>
       </div>
+      <div id="tkCountBasisRow" style="display:none;align-items:center;gap:1rem;margin-bottom:.4rem;font-size:.8rem;flex-wrap:wrap">
+        <span style="color:var(--text-muted)">Cách đếm "Số lần ùn":</span>
+        <label title="Mỗi lượt quét chỉ tính 1 lần cho khu vực/tuyến/điểm GIS, dù có nhiều link của nó ùn cùng lúc"><input type="radio" name="tkCountBasis" value="zone" checked onchange="tkTimelineMetricChange()"> Theo khu vực/tuyến/điểm (1 lượt quét = 1 lần)</label>
+        <label title="Đếm từng link: 1 lượt quét có 5 link ùn tính 5 lần"><input type="radio" name="tkCountBasis" value="link" onchange="tkTimelineMetricChange()"> Theo từng link</label>
+      </div>
       <div id="tkTimelineStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
 
       <div id="tkRoutesPanel" style="display:none;margin-bottom:1rem">
@@ -459,7 +464,8 @@ const TK_COLUMNS = {
   ],
   flow: [
     { title: 'Tên khu vực' },
-    { title: 'Số lần xuất hiện', sortKey: 'congestedCount' },
+    { title: 'Số lần ùn (theo khu vực)', sortKey: 'zoneCongestedCount', tip: 'Số lượt quét mà khu vực/tuyến/điểm GIS này có ít nhất 1 link đạt mức ùn tối thiểu — nhiều link ùn cùng lúc trong 1 lượt quét chỉ tính 1 lần. Số sau dấu "/" là số lượt quét có dữ liệu của khu vực.' },
+    { title: 'Số lần xuất hiện (theo link)', sortKey: 'congestedCount', tip: 'Đếm từng link: nếu 1 lượt quét có 5 link của khu vực cùng ùn thì tính 5 lần.' },
     { title: 'JF trung bình', sortKey: 'avgJamFactor' },
     { title: 'TTI trung bình', sortKey: 'avgTti', tip: 'Trung bình trên mọi lượt quét Flow rơi vào vùng này trong khoảng ngày đã lọc' },
     { title: 'Mức LOS', sortKey: 'losLabel', tip: 'Phân loại theo TTI trung bình, so với ngưỡng 6 mức LOS (A-F) đang cấu hình ở Admin Config' },
@@ -479,13 +485,14 @@ function renderTkTableHead() {
 // is Flow discovery only), then reloads.
 function tkSourceChange() {
   const routing = tkIsRouting();
-  _tkSortKey = routing ? 'tti' : 'congestedCount';
+  _tkSortKey = routing ? 'tti' : 'zoneCongestedCount';
   _tkSortDir = 'desc';
   _tkAreas = [];
   document.getElementById('tkTableTitle').textContent = routing ? '📍 TTI theo khu vực (Routing)' : '📍 Điểm nóng theo dõi TTI (Flow)';
   document.getElementById('tkOutsideRow').style.display = routing ? 'none' : '';
   document.getElementById('tkLegModeRow').style.display = routing ? '' : 'none';
   document.getElementById('tkFlowRow').style.display = routing ? 'none' : '';
+  document.getElementById('tkCountBasisRow').style.display = routing ? 'none' : 'flex';
   if (routing) tkClearFlowLinks();
   if (!routing) document.getElementById('tkLegStatus').textContent = '';
   if (routing && document.getElementById('tkShowOutside').checked) {
@@ -689,6 +696,7 @@ function renderTkTable() {
     const lastSeen = a.lastSeenAt ? new Date(a.lastSeenAt).toLocaleString('vi-VN') : '—';
     return `<tr data-id="${escHtml(a.featureId)}" class="tk-area-row" title="Bấm để xem vị trí trên bản đồ">
       <td><strong>${escHtml(a.label || '(chưa đặt tên)')}</strong></td>
+      <td><strong>${a.zoneCongestedCount}</strong> <span style="color:var(--text-muted)">/ ${a.zoneScanCount} lượt quét</span></td>
       <td>${a.congestedCount} lần</td>
       <td style="color:var(--text-muted)">${a.avgJamFactor.toFixed(1)}</td>
       <td style="color:var(--text-muted)">${a.avgTti.toFixed(2)}</td>
@@ -1762,7 +1770,8 @@ function tkAreaPopupHtml(a) {
         row('Số lần ùn', `${a.congestedCount} lần`) +
         `<div style="font-size:.78rem;color:#666">Lần cuối ùn: ${lastSeen}</div>`;
   } else {
-    body = row('Số lần xuất hiện', `${a.congestedCount} lần`) +
+    body = row('Số lần ùn (theo khu vực)', `${a.zoneCongestedCount} / ${a.zoneScanCount} lượt quét`) +
+      row('Số lần xuất hiện (theo link)', `${a.congestedCount} lần`) +
       row('TTI trung bình', a.avgTti.toFixed(2)) +
       row('Mức LOS', escHtml(a.losLabel || '—')) +
       `<div style="font-size:.78rem;color:#666">Lần cuối phát hiện: ${lastSeen}</div>`;
@@ -1795,6 +1804,24 @@ function tkReadingWord() { return tkIsRouting() ? 'lượt đo' : 'lượt quét
 function tkTimelineMetric() {
   const el = document.querySelector('input[name="tkTimelineMetric"]:checked');
   return el ? el.value : 'count';
+}
+
+// tkCount: the "số lần ùn" of one slot / day / by-day entry on the chosen
+// basis. Flow counts either once per collection cycle for the whole GIS
+// zone ("zoneCount", default) or once per link ("count"); Routing's own
+// count is already per cycle.
+function tkCountBasis() {
+  const el = document.querySelector('input[name="tkCountBasis"]:checked');
+  return el ? el.value : 'zone';
+}
+function tkCount(o) {
+  return !tkIsRouting() && tkCountBasis() === 'zone' ? (o.zoneCount ?? o.count) : o.count;
+}
+function tkCountBasisNote() {
+  if (tkIsRouting()) return '';
+  return tkCountBasis() === 'zone'
+    ? ' Mỗi lượt quét chỉ tính 1 lần cho khu vực/tuyến/điểm GIS, dù có nhiều link của nó cùng ùn.'
+    : ' Đếm từng link: 1 lượt quét có nhiều link cùng ùn tính nhiều lần.';
 }
 
 function tkTimelineMetricChange() {
@@ -1858,7 +1885,7 @@ async function tkLoadTimeline(a) {
     renderTkDayChart(tl);
     if (_tkSelectedDay && tl.days.some(d => d.date === _tkSelectedDay)) tkLoadDaySlots(_tkSelectedDay);
     else tkClearDay();
-    const total = tl.slots.reduce((s, x) => s + x.count, 0);
+    const total = tl.slots.reduce((s, x) => s + tkCount(x), 0);
     statusEl.textContent = total
       ? `✓ ${total.toLocaleString('vi-VN')} lần ùn trong khoảng đã chọn`
       : 'Không có lần nào đạt mức ùn đã chọn trong khoảng này';
@@ -1914,7 +1941,7 @@ function renderTkTimelineChart(tl) {
     canvas: 'tkTimelineChart', hint: 'tkTimelineHint', legend: 'tkTimelineLegend', clickable: true,
     hintText: isAvg => isAvg
       ? `TTI trung bình theo khung giờ 30 phút — tính trên MỌI ${tkReadingWord()} (không chỉ các lượt đạt mức ùn đã chọn), cộng gộp qua mọi ngày trong khoảng Từ ngày/Đến ngày. Bấm vào 1 cột để xem chi tiết số lần ùn từng ngày trong khung giờ đó.`
-      : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.',
+      : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo khung giờ 30 phút — cộng dồn qua mọi ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết từng ngày.' + tkCountBasisNote(),
   });
 }
 
@@ -1926,7 +1953,7 @@ function renderTkDaySlotChart(tl) {
     canvas: 'tkDaySlotChart', hint: 'tkDaySlotHint', legend: 'tkDaySlotLegend', clickable: false,
     hintText: isAvg => isAvg
       ? `TTI trung bình theo khung giờ 30 phút — chỉ tính các ${tkReadingWord()} của RIÊNG ngày này.`
-      : 'Số lần đạt mức ùn đã chọn theo khung giờ 30 phút — chỉ tính dữ liệu của RIÊNG ngày này (biểu đồ khung giờ phía trên là cộng dồn cả khoảng).',
+      : 'Số lần đạt mức ùn đã chọn theo khung giờ 30 phút — chỉ tính dữ liệu của RIÊNG ngày này (biểu đồ khung giờ phía trên là cộng dồn cả khoảng).' + tkCountBasisNote(),
   });
 }
 
@@ -1941,7 +1968,7 @@ function tkDrawSlotChart(tl, prev, cfg) {
   const labels = tl.slots.map(s => s.label.split('-')[0]);
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
-  const values = tl.slots.map(s => isAvg ? s.avgTti : s.count);
+  const values = tl.slots.map(s => isAvg ? s.avgTti : tkCount(s));
   const colors = isAvg ? tkLosBarColors(values, tl.slots.map(s => s.readingCount)) : '#ef4444';
   document.getElementById(cfg.legend).innerHTML = isAvg ? tkLosLegendHtml(true) : '';
   return new Chart(document.getElementById(cfg.canvas), {
@@ -1990,7 +2017,7 @@ function tkShowTimelineSlotDetail(slot) {
     const [y, m, dd] = d.date.split('-');
     return `<div style="display:flex;justify-content:space-between;gap:1rem;padding:.2rem 0;border-bottom:1px solid var(--border)">
       <span>${dd}/${m}/${y} - ${escHtml(d.weekday)}</span>
-      <span style="color:var(--text-muted)">${d.count} lần</span>
+      <span style="color:var(--text-muted)">${tkCount(d)} lần</span>
     </div>`;
   }).join('');
   el.innerHTML = `<strong>${escHtml(slot.label)}</strong> — ${slot.byDay.length} ngày có dữ liệu:
@@ -2043,7 +2070,7 @@ async function tkLoadDaySlots(date) {
     if (gen !== _tkDaySlotGen) return; // a newer click superseded this one
     _tkDaySlotTl = tl;
     renderTkDaySlotChart(tl);
-    const total = tl.slots.reduce((sum, x) => sum + x.count, 0);
+    const total = tl.slots.reduce((sum, x) => sum + tkCount(x), 0);
     const readings = tl.slots.reduce((sum, x) => sum + x.readingCount, 0);
     statusEl.textContent = !readings
       ? 'Không có dữ liệu trong ngày này'
@@ -2082,12 +2109,12 @@ function renderTkDayChart(tl) {
   const isAvg = tkTimelineMetric() === 'avgTti';
   document.getElementById('tkDayChartHint').textContent = isAvg
     ? `TTI trung bình theo từng ngày trong khoảng đã chọn — tính trên MỌI ${tkReadingWord()} trong ngày đó. Bấm vào 1 cột để xem chi tiết theo khung giờ của riêng ngày đó.`
-    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết theo khung giờ của riêng ngày đó.';
+    : 'Số lần đạt mức ùn đã chọn ở bộ lọc trên, theo từng ngày trong khoảng Từ ngày/Đến ngày đã chọn. Bấm vào 1 cột để xem chi tiết theo khung giờ của riêng ngày đó.' + tkCountBasisNote();
 
   const labels = tl.days.map(d => tkDayLabel(d, true));
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
-  const values = tl.days.map(d => isAvg ? d.avgTti : d.count);
+  const values = tl.days.map(d => isAvg ? d.avgTti : tkCount(d));
   const colors = isAvg ? tkLosBarColors(values, tl.days.map(d => d.readingCount)) : '#ef4444';
   document.getElementById('tkDayLegend').innerHTML = isAvg ? tkLosLegendHtml(true) : '';
   _tkDayChart = new Chart(document.getElementById('tkDayChart'), {
