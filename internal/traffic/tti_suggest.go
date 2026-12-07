@@ -957,11 +957,19 @@ func computeHotspotTimeline(region, key string, from, to time.Time, minTTI, grid
 // filtered hotspot list (the Thống kê "ngoài danh sách GIS" list) resolves
 // to exactly the rows that list counted, and the merge outcome matches.
 func computeHotspotTimelineFiltered(region, key string, from, to time.Time, minTTI, gridRadiusM float64, exclude func(lat, lng float64) bool) (*HotspotTimeline, error) {
-	if err := validateHistoryRange(from, to); err != nil {
-		return nil, err
-	}
 	if key == "" {
 		return nil, fmt.Errorf("key is required")
+	}
+	return hotspotTimelineCore(region, key, from, to, minTTI, gridRadiusM, exclude, nil)
+}
+
+// hotspotTimelineCore is the shared implementation. accept, when non-nil,
+// replaces the key lookup altogether: only rows it returns true for
+// (matched on description / first point) are charted, with no grouping or
+// merging — used to chart one specific Flow road (computeFlowLinkTimeline).
+func hotspotTimelineCore(region, key string, from, to time.Time, minTTI, gridRadiusM float64, exclude func(lat, lng float64) bool, accept func(description string, lat, lng float64) bool) (*HotspotTimeline, error) {
+	if err := validateHistoryRange(from, to); err != nil {
+		return nil, err
 	}
 	if minTTI <= 0 {
 		minTTI = defaultHotspotMinTTI
@@ -1038,6 +1046,9 @@ func computeHotspotTimelineFiltered(region, key string, from, to time.Time, minT
 		if exclude != nil && exclude(firstLat, firstLng) {
 			continue
 		}
+		if accept != nil && !accept(description, firstLat, firstLng) {
+			continue
+		}
 		fineKey := hotspotGroupKey(region, description, firstLat, firstLng, gridRadiusM)
 		buffered = append(buffered, timelineRow{scannedAt, cycleOf[scannedAtStr], fineKey, ttiFused})
 		if t, ok := latestByFineKey[fineKey]; !ok || scannedAt.After(t) {
@@ -1062,7 +1073,7 @@ func computeHotspotTimelineFiltered(region, key string, from, to time.Time, minT
 		if merged, ok := finalKeyOf[r.fineKey]; ok {
 			rowKey = merged
 		}
-		if rowKey != key {
+		if accept == nil && rowKey != key {
 			continue
 		}
 		local := r.scannedAt.In(vnLocation)

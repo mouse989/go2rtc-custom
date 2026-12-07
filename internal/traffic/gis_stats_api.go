@@ -25,6 +25,34 @@ func registerGisStatsHandlers() {
 	http.HandleFunc("/api/thong-ke/gis-routing-leg-matrix", handleThongKeGisRoutingLegMatrix)
 	http.HandleFunc("/api/thong-ke/gis-flow-links", handleThongKeGisFlowLinks)
 	http.HandleFunc("/api/thong-ke/gis-outside-timeline", handleThongKeGisOutsideTimeline)
+	http.HandleFunc("/api/thong-ke/gis-flow-link-timeline", handleThongKeGisFlowLinkTimeline)
+}
+
+// handleThongKeGisFlowLinkTimeline  GET /api/thong-ke/gis-flow-link-timeline
+//
+//	?region=&description=(named road)&firstLat=&firstLng=(unnamed road)&from=&to=&minTti=
+//
+// Time-of-day + per-day charts for one Flow road drawn on the map (a link
+// of /api/thong-ke/gis-flow-links), whole road, GIS-covered or not.
+func handleThongKeGisFlowLinkTimeline(w http.ResponseWriter, r *http.Request) {
+	if !thongKeGet(w, r) {
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	q := r.URL.Query()
+	minTTI, _ := strconv.ParseFloat(q.Get("minTti"), 64)
+	firstLat, _ := strconv.ParseFloat(q.Get("firstLat"), 64)
+	firstLng, _ := strconv.ParseFloat(q.Get("firstLng"), 64)
+	tl, err := computeFlowLinkTimeline(q.Get("region"), q.Get("description"), firstLat, firstLng, from, to, minTTI)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, tl)
 }
 
 // handleThongKeGisOutsideTimeline  GET /api/thong-ke/gis-outside-timeline
