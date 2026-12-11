@@ -11,8 +11,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -69,8 +67,7 @@ type Incident struct {
 var log zerolog.Logger
 
 var (
-	mu       sync.RWMutex
-	years    = map[int]map[string]*Incident{} // year -> id -> incident
+	mu       sync.RWMutex // serializes writes (read-modify-write) and guards metaData/dataDir
 	dataDir  string
 	metaData meta
 )
@@ -102,7 +99,15 @@ var defaultUnits = []string{
 // Init loads (or initializes) the incidents store. Call once at startup.
 func Init() {
 	log = app.GetLogger("incidents")
+	initData(false)
+	registerHandlers()
+	log.Info().Str("dir", dataDir).Str("db", dbPath()).Msg("[incidents] ready")
+}
 
+// initData opens everything the package persists (meta, time slots, icons and
+// the SQLite database) under the data dir next to the config file, imports the
+// legacy JSON years once, and starts the backup loop (skipped by tests).
+func initData(noBackupLoop bool) {
 	dataDir = "incidents_data"
 	if app.ConfigPath != "" {
 		dataDir = filepath.Join(filepath.Dir(app.ConfigPath), "incidents_data")
@@ -114,18 +119,16 @@ func Init() {
 	loadMeta()
 	initTimeSlots()
 	initCategoryIcons()
+
+	if err := initStore(); err != nil {
+		log.Error().Err(err).Msg("[incidents] database unavailable — incidents cannot be read or saved")
+		return
+	}
+	importLegacyJSON() // one-time, per year; the old JSON files are kept as is
 	migrateLegacyEndTimesIfNeeded()
-
-	// Eagerly load the current year so first request is fast.
-	_ = loadYear(time.Now().Year())
-
-	registerHandlers()
-
-	log.Info().Str("dir", dataDir).Msg("[incidents] ready")
-}
-
-func yearFile(year int) string {
-	return filepath.Join(dataDir, "incidents_"+strconv.Itoa(year)+".json")
+	if !noBackupLoop {
+		startSnapshotLoop()
+	}
 }
 
 func metaFile() string {
@@ -139,16 +142,23 @@ func loadMeta() {
 		return // fine on first run — defaults stand
 	}
 	var m meta
-	if err := json.Unmarshal(data, &m); err == nil {
-		if len(m.Categories) > 0 {
-			metaData.Categories = m.Categories
+	if err := json.Unmarshal(data, &m); err != nil {
+		q := quarantine(metaFile())
+		log.Error().Err(err).Str("quarantined", q).Msg("[incidents] meta.json is corrupt")
+		restored, ok := restoreMetaFromBackup()
+		if !ok {
+			return // defaults stand; the corrupt file was kept aside
 		}
-		if len(m.Units) > 0 {
-			metaData.Units = m.Units
-		}
-		metaData.Locations = m.Locations
-		metaData.EndTimeMigrated = m.EndTimeMigrated
+		m = restored
 	}
+	if len(m.Categories) > 0 {
+		metaData.Categories = m.Categories
+	}
+	if len(m.Units) > 0 {
+		metaData.Units = m.Units
+	}
+	metaData.Locations = m.Locations
+	metaData.EndTimeMigrated = m.EndTimeMigrated
 }
 
 // saveMetaLocked persists metaData. Caller must hold mu (write lock).
@@ -157,7 +167,9 @@ func saveMetaLocked() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(metaFile(), data, 0644)
+	if err := atomicWriteFile(metaFile(), data, 0644); err != nil {
+		log.Error().Err(err).Msg("[incidents] cannot save meta.json")
+	}
 }
 
 // learnLocked adds newly-seen category/unit/location values to the known
@@ -189,369 +201,10 @@ func addUnique(list *[]string, v string) {
 	*list = append(*list, v)
 }
 
-// loadYear loads a year's file into memory if not already loaded. Safe to
-// call repeatedly. Missing file = empty year (not an error).
-func loadYear(year int) error {
-	mu.Lock()
-	defer mu.Unlock()
-	return loadYearLocked(year)
-}
-
-func loadYearLocked(year int) error {
-	if _, ok := years[year]; ok {
-		return nil
-	}
-	m := map[string]*Incident{}
-	data, err := os.ReadFile(yearFile(year))
-	if err != nil {
-		years[year] = m
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	var list []*Incident
-	if err := json.Unmarshal(data, &list); err != nil {
-		years[year] = m
-		return err
-	}
-	for _, in := range list {
-		m[in.ID] = in
-	}
-	years[year] = m
-	return nil
-}
-
-// saveYearLocked persists one year's incidents, sorted by time. Caller must
-// hold mu (write lock) and have that year already loaded.
-func saveYearLocked(year int) error {
-	list := make([]*Incident, 0, len(years[year]))
-	for _, in := range years[year] {
-		list = append(list, in)
-	}
-	sort.Slice(list, func(i, j int) bool { return list[i].Time.Before(list[j].Time) })
-	data, err := json.MarshalIndent(list, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(yearFile(year), data, 0644)
-}
-
 func randID() string {
 	b := make([]byte, 8)
 	_, _ = rand.Read(b)
 	return hex.EncodeToString(b)
-}
-
-// ListYears returns the years that have at least one saved incidents file,
-// newest first, so the UI can offer a year picker without loading everything.
-func ListYears() []int {
-	entries, err := os.ReadDir(dataDir)
-	if err != nil {
-		return nil
-	}
-	var out []int
-	for _, e := range entries {
-		name := e.Name()
-		if !strings.HasPrefix(name, "incidents_") || !strings.HasSuffix(name, ".json") {
-			continue
-		}
-		yStr := strings.TrimSuffix(strings.TrimPrefix(name, "incidents_"), ".json")
-		if y, err := strconv.Atoi(yStr); err == nil {
-			out = append(out, y)
-		}
-	}
-	sort.Sort(sort.Reverse(sort.IntSlice(out)))
-	return out
-}
-
-// ListFilter narrows List() results.
-type ListFilter struct {
-	Year     int
-	From, To time.Time // zero = unbounded
-	Category string
-	Unit     string
-	Q        string // free-text search in Content/Location/Note
-}
-
-// List returns incidents for filter.Year matching the remaining filters,
-// newest first.
-func List(f ListFilter) ([]*Incident, error) {
-	if err := loadYear(f.Year); err != nil {
-		return nil, err
-	}
-	mu.RLock()
-	defer mu.RUnlock()
-
-	q := strings.ToLower(strings.TrimSpace(f.Q))
-	out := make([]*Incident, 0, len(years[f.Year]))
-	for _, in := range years[f.Year] {
-		if f.Category != "" && in.Category != f.Category {
-			continue
-		}
-		if f.Unit != "" && in.Unit != f.Unit {
-			continue
-		}
-		if !f.From.IsZero() && in.Time.Before(f.From) {
-			continue
-		}
-		if !f.To.IsZero() && in.Time.After(f.To) {
-			continue
-		}
-		if q != "" &&
-			!strings.Contains(strings.ToLower(in.Content), q) &&
-			!strings.Contains(strings.ToLower(in.Location), q) &&
-			!strings.Contains(strings.ToLower(in.Note), q) {
-			continue
-		}
-		out = append(out, in)
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
-	return out, nil
-}
-
-// Get fetches one incident by year+id.
-func Get(year int, id string) (*Incident, bool) {
-	if err := loadYear(year); err != nil {
-		return nil, false
-	}
-	mu.RLock()
-	defer mu.RUnlock()
-	in, ok := years[year][id]
-	return in, ok
-}
-
-// Create validates and stores a new incident, filling ID/TimeSlot/CreatedAt.
-func Create(in *Incident, username string) error {
-	if err := validate(in); err != nil {
-		return err
-	}
-	in.ID = randID()
-	in.TimeSlot = ComputeTimeSlot(in.Time)
-	in.CreatedBy = username
-	in.CreatedAt = time.Now()
-
-	year := in.Time.Year()
-	mu.Lock()
-	defer mu.Unlock()
-	if err := loadYearLocked(year); err != nil {
-		return err
-	}
-	years[year][in.ID] = in
-	learnLocked(in)
-	saveMetaLocked()
-	return saveYearLocked(year)
-}
-
-// Update overwrites an existing incident (looked up by year+ID). If the
-// edited Time moves the event into a different year, it's relocated.
-func Update(year int, in *Incident, username string) error {
-	if err := validate(in); err != nil {
-		return err
-	}
-	if in.ID == "" {
-		return errNotFound
-	}
-
-	mu.Lock()
-	defer mu.Unlock()
-
-	if err := loadYearLocked(year); err != nil {
-		return err
-	}
-	existing, ok := years[year][in.ID]
-	if !ok {
-		return errNotFound
-	}
-
-	in.TimeSlot = ComputeTimeSlot(in.Time)
-	in.CreatedBy = existing.CreatedBy
-	in.CreatedAt = existing.CreatedAt
-	in.UpdatedBy = username
-	in.UpdatedAt = time.Now()
-
-	newYear := in.Time.Year()
-	learnLocked(in)
-	saveMetaLocked()
-
-	if newYear == year {
-		years[year][in.ID] = in
-		return saveYearLocked(year)
-	}
-
-	// Moved to a different year's file.
-	delete(years[year], in.ID)
-	if err := loadYearLocked(newYear); err != nil {
-		return err
-	}
-	years[newYear][in.ID] = in
-	if err := saveYearLocked(year); err != nil {
-		return err
-	}
-	return saveYearLocked(newYear)
-}
-
-// Delete removes an incident by year+id.
-func Delete(year int, id string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	if err := loadYearLocked(year); err != nil {
-		return err
-	}
-	if _, ok := years[year][id]; !ok {
-		return errNotFound
-	}
-	delete(years[year], id)
-	return saveYearLocked(year)
-}
-
-// EndIncident marks an incident resolved, recording the current time as its
-// EndTime. A no-op (returns the incident unchanged, no error) if it was
-// already ended, so a double-click/retry can't clobber the original end time.
-func EndIncident(year int, id, username string) (*Incident, error) {
-	mu.Lock()
-	defer mu.Unlock()
-	if err := loadYearLocked(year); err != nil {
-		return nil, err
-	}
-	in, ok := years[year][id]
-	if !ok {
-		return nil, errNotFound
-	}
-	if in.EndTime != nil {
-		return in, nil
-	}
-	now := time.Now().In(vnLocation)
-	in.EndTime = &now
-	in.EndedBy = username
-	if err := saveYearLocked(year); err != nil {
-		return nil, err
-	}
-	return in, nil
-}
-
-// ActiveList returns every incident that has a coordinate and has not been
-// marked ended, across all years — for map.html's "🚨 Sự cố giao thông"
-// layer, which (unlike every other map layer) must keep showing an incident
-// indefinitely as long as it's unresolved, regardless of how old it is.
-func ActiveList() ([]*Incident, error) {
-	yearList := ListYears()
-	mu.Lock()
-	for _, y := range yearList {
-		if err := loadYearLocked(y); err != nil {
-			mu.Unlock()
-			return nil, err
-		}
-	}
-	mu.Unlock()
-
-	mu.RLock()
-	defer mu.RUnlock()
-	out := make([]*Incident, 0, 16)
-	for _, y := range yearList {
-		for _, in := range years[y] {
-			if in.EndTime != nil {
-				continue
-			}
-			if in.Lat == 0 && in.Lng == 0 {
-				continue // no coordinate, nothing to place on the map
-			}
-			out = append(out, in)
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Time.After(out[j].Time) })
-	return out, nil
-}
-
-// migratedEndedBy marks an incident's EndedBy as having been closed by the
-// one-time legacy backfill below, not by a person.
-const migratedEndedBy = "hệ thống"
-
-// migrateLegacyEndTimesIfNeeded runs once, the first time this build starts
-// after the EndTime/ActiveList feature shipped. Before that feature, "is
-// this incident still on the map" was answered by a rolling time window, not
-// by an explicit EndTime — every incident ever recorded therefore has
-// EndTime == nil, indistinguishable from a genuinely-still-open incident.
-// Left alone, ActiveList would suddenly treat the entire historical backlog
-// as open forever. This closes every then-existing incident (EndTime = its
-// own Time — the data gives no better estimate of when it actually ended)
-// exactly once, gated by metaData.EndTimeMigrated so it never re-runs and
-// never touches incidents created after the flag flips, which are correctly
-// left open until someone uses the new "✓ kết thúc" button.
-func migrateLegacyEndTimesIfNeeded() {
-	mu.Lock()
-	defer mu.Unlock()
-	if metaData.EndTimeMigrated {
-		return
-	}
-	total := 0
-	for _, year := range ListYears() {
-		if err := loadYearLocked(year); err != nil {
-			log.Error().Err(err).Int("year", year).Msg("[incidents] end-time migration: cannot load year")
-			continue
-		}
-		changed := false
-		for _, in := range years[year] {
-			if in.EndTime != nil {
-				continue
-			}
-			t := in.Time
-			in.EndTime = &t
-			in.EndedBy = migratedEndedBy
-			changed = true
-			total++
-		}
-		if changed {
-			if err := saveYearLocked(year); err != nil {
-				log.Error().Err(err).Int("year", year).Msg("[incidents] end-time migration: cannot save year")
-			}
-		}
-	}
-	metaData.EndTimeMigrated = true
-	saveMetaLocked()
-	if total > 0 {
-		log.Info().Int("closed", total).Msg("[incidents] end-time migration: closed pre-existing incidents")
-	}
-}
-
-// RecomputeAllTimeSlots reloads every saved year and, for every incident:
-// (1) re-derives TimeSlot using the current window config, and (2) re-tags
-// Time onto vnLocation so storage stays unified even for records saved
-// before that normalization existed (validate() now does this for every new
-// write; this is the one-time catch-up for what's already on disk). Saves
-// any year that changed. Note: this can only correctly RE-LABEL an already
-// correct instant (e.g. records entered via the web form, which always
-// captured the right moment in time) — it cannot fix a record whose absolute
-// instant was itself wrong (e.g. an Excel import processed while the server
-// OS clock was not set to Vietnam time, before parseExcelTime pinned to
-// vnLocation explicitly); those need re-entry or re-import.
-func RecomputeAllTimeSlots() (int, error) {
-	mu.Lock()
-	defer mu.Unlock()
-
-	updated := 0
-	for _, year := range ListYears() {
-		if err := loadYearLocked(year); err != nil {
-			return updated, err
-		}
-		changed := false
-		for _, in := range years[year] {
-			newTime := in.Time.In(vnLocation)
-			newSlot := ComputeTimeSlot(in.Time)
-			if newSlot != in.TimeSlot || !newTime.Equal(in.Time) || newTime.Location() != in.Time.Location() {
-				in.Time = newTime
-				in.TimeSlot = newSlot
-				changed = true
-				updated++
-			}
-		}
-		if changed {
-			if err := saveYearLocked(year); err != nil {
-				return updated, err
-			}
-		}
-	}
-	return updated, nil
 }
 
 // Meta returns the current dropdown/autocomplete value lists.

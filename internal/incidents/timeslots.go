@@ -75,7 +75,7 @@ func saveTimeSlotsLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(slotFile, data, 0644)
+	return atomicWriteFile(slotFile, data, 0644)
 }
 
 // GetTimeWindows returns the current configured windows and off-peak label.

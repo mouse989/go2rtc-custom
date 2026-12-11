@@ -38,6 +38,17 @@ func ImportExcel(r io.Reader, username string, dryRun bool) (*ImportResult, erro
 
 	res := &ImportResult{DryRun: dryRun}
 
+	if !dryRun {
+		// A bulk import can add thousands of rows at once: keep a snapshot so
+		// a wrong file can be undone by restoring it.
+		mu.RLock()
+		_, snapErr := snapshotDB("before-import")
+		mu.RUnlock()
+		if snapErr != nil {
+			log.Error().Err(snapErr).Msg("[incidents] cannot snapshot before import")
+		}
+	}
+
 	for _, sheet := range f.GetSheetList() {
 		rows, err := f.GetRows(sheet)
 		if err != nil || len(rows) < 2 {

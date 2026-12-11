@@ -126,10 +126,19 @@ func TestRowToIncidentParsesSeverityAndCoordinates(t *testing.T) {
 func resetIncidentsStore(t *testing.T) {
 	t.Helper()
 	mu.Lock()
-	years = map[int]map[string]*Incident{}
+	closeStore()
 	dataDir = t.TempDir()
 	metaData = meta{Categories: defaultCategories, Units: defaultUnits}
+	err := initStore()
 	mu.Unlock()
+	if err != nil {
+		t.Fatalf("initStore: %v", err)
+	}
+	t.Cleanup(func() {
+		mu.Lock()
+		closeStore()
+		mu.Unlock()
+	})
 }
 
 // TestEndIncidentSetsEndTimeAndIsIdempotent is the regression test for the
