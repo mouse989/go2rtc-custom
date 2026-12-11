@@ -528,6 +528,12 @@ func isPublicPath(path string) bool {
 			return true
 		}
 	}
+	// Read-only open API for other systems (internal/openapi): there is no
+	// go2rtc user on the other end, each handler authenticates its caller by
+	// X-API-Key against the Integration store itself.
+	if strings.HasPrefix(path, "/api/open/v1/") {
+		return true
+	}
 	// Everything that is NOT under /api/ is a static file — served without auth.
 	// The Go binary embeds www/*.html, www/*.js, www/*.css etc.
 	return !strings.HasPrefix(path, "/api/")

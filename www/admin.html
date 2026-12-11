@@ -2031,7 +2031,9 @@ rtsp:
       <div class="form-group">
         <label>Đường dẫn cho phép</label>
         <input type="text" id="integ-path" class="input" required autocomplete="off" placeholder="/api/aievent/omnia/v1/push">
-        <p style="font-size:.72rem;color:var(--text-muted);margin:.3rem 0 0">Khóa của tích hợp này chỉ dùng được cho đúng đường dẫn này.</p>
+        <p style="font-size:.72rem;color:var(--text-muted);margin:.3rem 0 0">Khóa của tích hợp này chỉ dùng được cho đúng đường dẫn này.
+          Để cho hệ thống khác <b>lấy (đọc) dữ liệu</b> sự cố giao thông, điểm JamFactor và tuyến TTI, nhập <code>/api/open/v1</code>
+          (xem <code>docs/open-api.md</code>); khóa được gửi trong header <code>X-API-Key</code>.</p>
       </div>
       <div class="form-group" id="integ-enabled-row" style="display:none">
         <label class="tab-perm-chip"><input type="checkbox" id="integ-enabled"> Đang bật (cho phép đẩy dữ liệu)</label>

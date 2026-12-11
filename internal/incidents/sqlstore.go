@@ -607,3 +607,39 @@ func importLegacyJSON() {
 		log.Info().Int("year", year).Int("records", imported).Msg("[incidents] imported legacy JSON year into SQLite (the JSON file is kept as is)")
 	}
 }
+
+// ListRange returns incidents whose Time falls in [from, to] across every year
+// (oldest first), optionally narrowed by category/unit, plus the total number
+// of matches ignoring limit/offset (limit <= 0 = no limit). For the read-only
+// open API (internal/openapi), which is not tied to one year like List.
+func ListRange(from, to time.Time, category, unit string, limit, offset int) (list []*Incident, total int, err error) {
+	if err := ensureDB(); err != nil {
+		return nil, 0, err
+	}
+	where := `time_ns >= ? AND time_ns <= ?`
+	args := []any{from.UnixNano(), to.UnixNano()}
+	if category != "" {
+		where += ` AND category = ?`
+		args = append(args, category)
+	}
+	if unit != "" {
+		where += ` AND unit = ?`
+		args = append(args, unit)
+	}
+	if err := db.QueryRow(`SELECT COUNT(*) FROM incidents WHERE `+where, args...).Scan(&total); err != nil {
+		return nil, 0, err
+	}
+	q := `SELECT data FROM incidents WHERE ` + where + ` ORDER BY time_ns ASC`
+	if limit > 0 {
+		q += ` LIMIT ? OFFSET ?`
+		args = append(args, limit, offset)
+	}
+	list, err = queryIncidents(q, args...)
+	return list, total, err
+}
+
+// ListOpen returns every incident not yet marked ended (any year, with or
+// without coordinates), newest first — the "currently open" set.
+func ListOpen() ([]*Incident, error) {
+	return queryIncidents(`SELECT data FROM incidents WHERE json_extract(data, '$.end_time') IS NULL ORDER BY time_ns DESC`)
+}

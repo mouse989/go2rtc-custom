@@ -154,3 +154,18 @@ func TestUserCanAccessPathAIAnalyze(t *testing.T) {
 		t.Fatal("a viewer with neither AllowAIAnalyze nor AllowAIWatch must not reach /api/ai-analyze/model")
 	}
 }
+
+// The read-only open API authenticates by X-API-Key inside its own handlers,
+// so the JWT middleware must let /api/open/v1/* through — and nothing broader.
+func TestOpenAPIPathsArePublicToTheJWTMiddleware(t *testing.T) {
+	for _, p := range []string{"/api/open/v1/incidents", "/api/open/v1/jam-points", "/api/open/v1/tti-routes", "/api/open/v1/ping"} {
+		if !isPublicPath(p) {
+			t.Errorf("%s should be public", p)
+		}
+	}
+	for _, p := range []string{"/api/open", "/api/open/v2/incidents", "/api/incidents", "/api/openx/v1/incidents"} {
+		if isPublicPath(p) {
+			t.Errorf("%s must not be public", p)
+		}
+	}
+}

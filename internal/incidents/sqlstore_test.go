@@ -444,3 +444,51 @@ func TestStartupMigratesAPreviousJSONDataDir(t *testing.T) {
 		t.Errorf("2026 has %d records after a second startup, want 1", n)
 	}
 }
+
+func TestListRangeAcrossYearsAndListOpen(t *testing.T) {
+	resetIncidentsStore(t)
+	mk := func(year, month, day int, content, cat string, coords bool) *Incident {
+		in := baseIncident()
+		in.Time = time.Date(year, time.Month(month), day, 9, 0, 0, 0, vnLocation)
+		in.Content, in.Category = content, cat
+		if coords {
+			in.Lat, in.Lng = 10.7, 106.7
+		}
+		if err := Create(in, "u"); err != nil {
+			t.Fatal(err)
+		}
+		return in
+	}
+	a := mk(2025, 12, 30, "cuối năm 2025", "Va chạm", false)
+	b := mk(2026, 1, 2, "đầu năm 2026", "Đông xe", true)
+	c := mk(2026, 6, 1, "giữa năm", "Va chạm", false)
+	if _, err := EndIncident(2025, a.ID, "u"); err != nil {
+		t.Fatal(err)
+	}
+
+	from := time.Date(2025, 12, 1, 0, 0, 0, 0, vnLocation)
+	to := time.Date(2026, 3, 1, 0, 0, 0, 0, vnLocation)
+	list, total, err := ListRange(from, to, "", "", 0, 0)
+	if err != nil || total != 2 || len(list) != 2 || list[0].ID != a.ID || list[1].ID != b.ID {
+		t.Fatalf("range over a year boundary: total=%d list=%v err=%v (want a then b)", total, list, err)
+	}
+	if list, total, _ := ListRange(from, to, "Đông xe", "", 0, 0); total != 1 || list[0].ID != b.ID {
+		t.Errorf("category filter: total=%d", total)
+	}
+	page, total, _ := ListRange(from, to, "", "", 1, 1)
+	if total != 2 || len(page) != 1 || page[0].ID != b.ID {
+		t.Errorf("paging: total=%d page=%v", total, page)
+	}
+
+	open, err := ListOpen()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids := map[string]bool{}
+	for _, in := range open {
+		ids[in.ID] = true
+	}
+	if ids[a.ID] || !ids[b.ID] || !ids[c.ID] || len(open) != 2 {
+		t.Errorf("ListOpen = %v, want b and c (the one without coordinates too), not the ended a", ids)
+	}
+}
