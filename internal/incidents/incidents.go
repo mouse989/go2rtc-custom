@@ -116,8 +116,12 @@ func Init() {
 	initCategoryIcons()
 	migrateLegacyEndTimesIfNeeded()
 
-	// Eagerly load the current year so first request is fast.
-	_ = loadYear(time.Now().Year())
+	// Eagerly load the current year so first request is fast (and so a
+	// corrupt file is noticed — and recovered from backup — at startup).
+	if err := loadYear(time.Now().Year()); err != nil {
+		log.Error().Err(err).Msg("[incidents] current year could not be loaded — writes to it are refused until it can be")
+	}
+	startSnapshotLoop()
 
 	registerHandlers()
 
@@ -139,16 +143,23 @@ func loadMeta() {
 		return // fine on first run — defaults stand
 	}
 	var m meta
-	if err := json.Unmarshal(data, &m); err == nil {
-		if len(m.Categories) > 0 {
-			metaData.Categories = m.Categories
+	if err := json.Unmarshal(data, &m); err != nil {
+		q := quarantine(metaFile())
+		log.Error().Err(err).Str("quarantined", q).Msg("[incidents] meta.json is corrupt")
+		restored, ok := restoreMetaFromBackup()
+		if !ok {
+			return // defaults stand; the corrupt file was kept aside
 		}
-		if len(m.Units) > 0 {
-			metaData.Units = m.Units
-		}
-		metaData.Locations = m.Locations
-		metaData.EndTimeMigrated = m.EndTimeMigrated
+		m = restored
 	}
+	if len(m.Categories) > 0 {
+		metaData.Categories = m.Categories
+	}
+	if len(m.Units) > 0 {
+		metaData.Units = m.Units
+	}
+	metaData.Locations = m.Locations
+	metaData.EndTimeMigrated = m.EndTimeMigrated
 }
 
 // saveMetaLocked persists metaData. Caller must hold mu (write lock).
@@ -157,7 +168,9 @@ func saveMetaLocked() {
 	if err != nil {
 		return
 	}
-	_ = os.WriteFile(metaFile(), data, 0644)
+	if err := atomicWriteFile(metaFile(), data, 0644); err != nil {
+		log.Error().Err(err).Msg("[incidents] cannot save meta.json")
+	}
 }
 
 // learnLocked adds newly-seen category/unit/location values to the known
@@ -201,20 +214,13 @@ func loadYearLocked(year int) error {
 	if _, ok := years[year]; ok {
 		return nil
 	}
-	m := map[string]*Incident{}
-	data, err := os.ReadFile(yearFile(year))
-	if err != nil {
-		years[year] = m
-		if os.IsNotExist(err) {
-			return nil
-		}
+	list, ok, err := loadYearData(year)
+	if !ok {
+		// Deliberately NOT cached: an unreadable year must never be treated
+		// as an empty one (the next save would overwrite the real data).
 		return err
 	}
-	var list []*Incident
-	if err := json.Unmarshal(data, &list); err != nil {
-		years[year] = m
-		return err
-	}
+	m := make(map[string]*Incident, len(list))
 	for _, in := range list {
 		m[in.ID] = in
 	}
@@ -234,7 +240,8 @@ func saveYearLocked(year int) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(yearFile(year), data, 0644)
+	prepareOverwrite(year, len(list))
+	return atomicWriteFile(yearFile(year), data, 0644)
 }
 
 func randID() string {
@@ -379,16 +386,23 @@ func Update(year int, in *Incident, username string) error {
 		return saveYearLocked(year)
 	}
 
-	// Moved to a different year's file.
-	delete(years[year], in.ID)
+	// Moved to a different year's file. Load the destination BEFORE touching
+	// anything, and write the destination first: a failure at any step must
+	// leave the incident in at least one file, never in none.
 	if err := loadYearLocked(newYear); err != nil {
 		return err
 	}
 	years[newYear][in.ID] = in
-	if err := saveYearLocked(year); err != nil {
+	if err := saveYearLocked(newYear); err != nil {
+		delete(years[newYear], in.ID) // keep memory matching disk
 		return err
 	}
-	return saveYearLocked(newYear)
+	delete(years[year], in.ID)
+	if err := saveYearLocked(year); err != nil {
+		years[year][in.ID] = existing // still on disk in the old year too
+		return err
+	}
+	return nil
 }
 
 // Delete removes an incident by year+id.
@@ -438,9 +452,10 @@ func ActiveList() ([]*Incident, error) {
 	yearList := ListYears()
 	mu.Lock()
 	for _, y := range yearList {
+		// One unreadable year must not take the whole map layer down; it is
+		// skipped (loudly) and every other year still shows.
 		if err := loadYearLocked(y); err != nil {
-			mu.Unlock()
-			return nil, err
+			log.Error().Err(err).Int("year", y).Msg("[incidents] ActiveList: skipping unreadable year")
 		}
 	}
 	mu.Unlock()

@@ -94,7 +94,7 @@ func (s *categoryIconStore) saveLocked() error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(s.file, data, 0644)
+	return atomicWriteFile(s.file, data, 0644)
 }
 
 // categoryIconKey turns an arbitrary category string (Unicode, spaces,
@@ -149,7 +149,7 @@ func SetCategoryIcon(category string, data []byte, updatedBy string) (*CategoryI
 	if err := os.MkdirAll(filepath.Join(dataDir, "category_icons"), 0755); err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(categoryIconPath(category), data, 0644); err != nil {
+	if err := atomicWriteFile(categoryIconPath(category), data, 0644); err != nil {
 		return nil, err
 	}
 
