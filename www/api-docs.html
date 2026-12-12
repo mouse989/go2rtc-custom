@@ -10,6 +10,21 @@
 .doc-section { margin-bottom:1.5rem; }
 .doc-section h2 { font-size:.95rem; margin:0 0 .75rem; padding-bottom:.4rem; border-bottom:1px solid var(--border); }
 
+/* "API mở" guide, rendered from Markdown */
+.md-body { font-size:.85rem; line-height:1.6; color:var(--text); }
+.md-body h1 { font-size:1.1rem; margin:0 0 .6rem; }
+.md-body h2 { font-size:.95rem; margin:1.4rem 0 .5rem; padding-bottom:.3rem; border-bottom:1px solid var(--border); }
+.md-body h3 { font-size:.88rem; margin:1rem 0 .4rem; }
+.md-body p { margin:.4rem 0; }
+.md-body ul { margin:.4rem 0; padding-left:1.3rem; }
+.md-body code { font-family:monospace; font-size:.78rem; background:var(--surface2); padding:.05rem .3rem; border-radius:4px; }
+.md-body pre { background:var(--surface2); border:1px solid var(--border); border-radius:8px; padding:.6rem .8rem; overflow-x:auto; margin:.5rem 0; }
+.md-body pre code { background:none; padding:0; font-size:.76rem; line-height:1.5; }
+.md-body table { width:100%; border-collapse:collapse; font-size:.8rem; margin:.5rem 0; display:block; overflow-x:auto; }
+.md-body th { background:var(--surface2); text-align:left; padding:.4rem .6rem; border-bottom:1px solid var(--border); white-space:nowrap; }
+.md-body td { padding:.4rem .6rem; border-bottom:1px solid var(--border); vertical-align:top; }
+.md-body a { color:var(--accent, #3b82f6); }
+
 /* token box */
 .token-wrap {
   background:var(--surface2); border:1px solid var(--border); border-radius:8px;
@@ -191,6 +206,21 @@
         <span id="tokenVal">—</span>
         <button class="btn btn-secondary token-copy" id="tokenCopyBtn">Copy</button>
       </div>
+    </div>
+
+    <!-- ── API mở: hướng dẫn lấy dữ liệu giao thông cho hệ thống khác ── -->
+    <div class="card doc-section" id="openApiCard">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:.6rem;flex-wrap:wrap;margin-bottom:.6rem">
+        <h2 style="margin:0;border:none;padding:0">API mở — lấy dữ liệu giao thông (cho hệ thống khác)</h2>
+        <span style="display:flex;gap:.4rem;flex-wrap:wrap">
+          <button class="btn btn-secondary" id="openApiToggle" style="font-size:.76rem;padding:.25rem .6rem">Thu gọn</button>
+          <button class="btn btn-secondary" id="openApiDownload" style="font-size:.76rem;padding:.25rem .6rem" title="Tải hướng dẫn về máy (file Markdown .md)">⬇ Tải về (.md)</button>
+        </span>
+      </div>
+      <p style="font-size:.8rem;color:var(--text-muted);margin:0 0 .6rem;">
+        Sự cố giao thông, điểm JamFactor và tuyến TTI — lấy theo khoảng ngày hoặc dữ liệu hiện tại (live), xác thực bằng khóa API do quản trị viên cấp (Admin → Tích hợp).
+      </p>
+      <div id="openApiBody" class="md-body" style="border-top:1px solid var(--border);padding-top:.7rem">Đang tải…</div>
     </div>
 
     <!-- ── Lấy token tự động (admin only) ── -->
@@ -611,6 +641,15 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   const adminUser = isAdmin();
 
+  loadOpenApiGuide();
+  document.getElementById('openApiDownload').addEventListener('click', function () { downloadOpenApiGuide(this); });
+  document.getElementById('openApiToggle').addEventListener('click', function () {
+    const body = document.getElementById('openApiBody');
+    const hide = body.style.display !== 'none';
+    body.style.display = hide ? 'none' : '';
+    this.textContent = hide ? 'Mở rộng' : 'Thu gọn';
+  });
+
   // Show admin-only sections
   if (adminUser) {
     document.querySelectorAll('.admin-section').forEach(el => el.style.display = '');
@@ -645,6 +684,95 @@ document.addEventListener('DOMContentLoaded', async () => {
       `<tr><td colspan="${cols}" class="no-stream">Cannot load streams — check server connection.</td></tr>`;
   }
 });
+
+// ── "API mở" guide ──────────────────────────────────────────────────────
+// Tiny Markdown renderer for exactly what docs/open-api.md uses: #/##/###
+// headings, paragraphs, "-" lists, fenced code, pipe tables, and inline
+// `code` / **bold** / [text](url). All text is HTML-escaped first.
+function mdInline(t) {
+  t = esc(t);
+  t = t.replace(/`([^`]+)`/g, '<code>$1</code>');
+  t = t.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  t = t.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+  return t;
+}
+function mdToHtml(md) {
+  const lines = md.replace(/\r\n/g, '\n').split('\n');
+  const out = [];
+  let i = 0;
+  const isTableSep = l => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(l);
+  const cells = l => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  while (i < lines.length) {
+    const line = lines[i];
+    if (/^```/.test(line)) {
+      const buf = [];
+      i++;
+      while (i < lines.length && !/^```/.test(lines[i])) buf.push(lines[i++]);
+      i++;
+      out.push('<pre><code>' + esc(buf.join('\n')) + '</code></pre>');
+      continue;
+    }
+    const h = line.match(/^(#{1,3})\s+(.*)$/);
+    if (h) { out.push(`<h${h[1].length}>${mdInline(h[2])}</h${h[1].length}>`); i++; continue; }
+    if (line.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      const head = cells(line);
+      i += 2;
+      const rows = [];
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]));
+      out.push('<table><thead><tr>' + head.map(c => `<th>${mdInline(c)}</th>`).join('') + '</tr></thead><tbody>' +
+        rows.map(r => '<tr>' + r.map(c => `<td>${mdInline(c)}</td>`).join('') + '</tr>').join('') + '</tbody></table>');
+      continue;
+    }
+    if (/^\s*[-*]\s+/.test(line)) {
+      const items = [];
+      while (i < lines.length && /^\s*[-*]\s+/.test(lines[i])) items.push(lines[i++].replace(/^\s*[-*]\s+/, ''));
+      out.push('<ul>' + items.map(t => `<li>${mdInline(t)}</li>`).join('') + '</ul>');
+      continue;
+    }
+    if (!line.trim()) { i++; continue; }
+    const para = [];
+    while (i < lines.length && lines[i].trim() && !/^(```|#{1,3}\s|\s*[-*]\s)/.test(lines[i]) &&
+           !(lines[i].includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1]))) para.push(lines[i++]);
+    out.push('<p>' + mdInline(para.join(' ')) + '</p>');
+  }
+  return out.join('\n');
+}
+
+async function loadOpenApiGuide() {
+  const body = document.getElementById('openApiBody');
+  try {
+    const res = await fetch('/api/open-docs', { headers: { 'Authorization': 'Bearer ' + (getToken() || '') } });
+    if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).trim());
+    const md = await res.text();
+    // swap the example host for the one this page is actually served from
+    // the card header already carries the guide's title, so drop its own H1
+    body.innerHTML = mdToHtml(md).replace(/<h1>.*?<\/h1>\n?/, '').split('https://dieuhanh.utmc.io.vn').join(location.origin);
+  } catch (e) {
+    body.textContent = 'Không tải được hướng dẫn: ' + e.message;
+  }
+}
+
+async function downloadOpenApiGuide(btn) {
+  const label = btn.textContent;
+  btn.disabled = true;
+  try {
+    const res = await fetch('/api/open-docs?download=1', { headers: { 'Authorization': 'Bearer ' + (getToken() || '') } });
+    if (!res.ok) throw new Error(res.status + ' ' + (await res.text()).trim());
+    const md = (await res.text()).split('https://dieuhanh.utmc.io.vn').join(location.origin);
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([md], { type: 'text/markdown;charset=utf-8' }));
+    a.download = 'open-api.md';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) {
+    alert('Lỗi tải về: ' + e.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
 
 function renderStreamTable(streams, showName) {
   const tbody = document.getElementById('stbl-body');

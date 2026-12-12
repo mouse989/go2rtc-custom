@@ -407,3 +407,28 @@ func TestErrorBodiesAreJSON(t *testing.T) {
 		t.Errorf("content type %q", ct)
 	}
 }
+
+func TestDocsEndpointServesTheEmbeddedGuide(t *testing.T) {
+	req := httptest.NewRequest(http.MethodGet, DocsPath, nil)
+	rec := httptest.NewRecorder()
+	handleDocs(rec, req)
+	if rec.Code != 200 || !strings.HasPrefix(rec.Header().Get("Content-Type"), "text/markdown") ||
+		!strings.Contains(rec.Body.String(), "/api/open/v1/incidents") {
+		t.Fatalf("view: %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	if rec.Header().Get("Content-Disposition") != "" {
+		t.Error("viewing must not force a download")
+	}
+
+	rec = httptest.NewRecorder()
+	handleDocs(rec, httptest.NewRequest(http.MethodGet, DocsPath+"?download=1", nil))
+	if cd := rec.Header().Get("Content-Disposition"); !strings.Contains(cd, `attachment; filename="open-api.md"`) {
+		t.Errorf("download header = %q", cd)
+	}
+
+	rec = httptest.NewRecorder()
+	handleDocs(rec, httptest.NewRequest(http.MethodPost, DocsPath, nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST = %d", rec.Code)
+	}
+}

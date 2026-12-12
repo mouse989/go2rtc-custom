@@ -62,6 +62,7 @@ func Init() {
 }
 
 func registerHandlers() {
+	http.HandleFunc(DocsPath, handleDocs)
 	http.HandleFunc(Prefix+"/ping", guard(handlePing))
 	http.HandleFunc(Prefix+"/incidents", guard(handleIncidents))
 	http.HandleFunc(Prefix+"/jam-points", guard(handleJamPoints))

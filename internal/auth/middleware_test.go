@@ -169,3 +169,30 @@ func TestOpenAPIPathsArePublicToTheJWTMiddleware(t *testing.T) {
 		}
 	}
 }
+
+// The "API mở" guide behind the API Docs page is for users holding that tab —
+// not public, and not for viewers without it.
+func TestOpenDocsPathBelongsToTheAPIDocsTab(t *testing.T) {
+	found := false
+	for _, p := range tabExtraPaths[TabAPIDocs] {
+		if p == "/api/open-docs" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("/api/open-docs must be allowed for the api_docs tab")
+	}
+	if isPublicPath("/api/open-docs") {
+		t.Error("/api/open-docs must require login")
+	}
+	for tab, paths := range tabExtraPaths {
+		if tab == TabAPIDocs {
+			continue
+		}
+		for _, p := range paths {
+			if p == "/api/open-docs" {
+				t.Errorf("tab %s unexpectedly grants /api/open-docs", tab)
+			}
+		}
+	}
+}
