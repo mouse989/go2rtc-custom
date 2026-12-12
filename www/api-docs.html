@@ -295,6 +295,74 @@ const streams = await fetch("http://<span class="ph">HOST:1984</span>/api/proxy/
       </div>
     </div>
 
+    <!-- ── RTSP / RTSPS access guide (moved from Admin → Settings → RTSP Server Security) ── -->
+    <div class="card doc-section admin-section" id="rtsp-guide" style="display:none">
+      <h2>Truy cập camera qua RTSP / RTSPS</h2>
+      <div style="display:flex;flex-direction:column;gap:.6rem">
+        <p style="font-size:.78rem;color:var(--text-muted);margin:0">
+          Cổng RTSP (mặc định 8554) yêu cầu xác thực cho mọi kết nối từ bên ngoài (không phải
+          localhost) — quan trọng nếu bạn NAT/forward cổng này ra WAN. Kết nối nội bộ (127.0.0.1)
+          từ các worker cùng máy vẫn không cần xác thực.
+        </p>
+        <p style="font-size:.78rem;color:var(--text-muted);margin:0">
+          <strong>Dùng tài khoản user (khuyến nghị):</strong> mỗi user ở tab <em>Users</em> có thể
+          xem RTSP bằng chính username/password đăng nhập Web UI của họ — quyền xem tuyến camera
+          (mục "Streams" khi sửa user) áp dụng luôn cho RTSP, viewer chỉ pull được các stream được
+          gán, admin xem được tất cả.
+        </p>
+        <p style="font-size:.78rem;color:var(--text-muted);margin:0">
+          <strong>Tài khoản dịch vụ (tuỳ chọn):</strong> dùng cho worker/script không gắn với 1
+          người cụ thể — có toàn quyền mọi stream. Xem/đổi bên dưới.
+        </p>
+          <details open style="font-size:.82rem;color:var(--text-muted)">
+            <summary style="cursor:pointer;font-weight:600;color:var(--text)">🌐 Bật RTSPS (mã hoá TLS) để mở ra WAN</summary>
+            <div style="margin-top:.5rem;display:flex;flex-direction:column;gap:.5rem">
+              <p style="margin:0">
+                RTSP thường (port 8554) gửi username/password gần như dạng plaintext (Base64) — chấp nhận
+                được trong LAN, nhưng <strong>không nên NAT cổng này thẳng ra Internet</strong>. go2rtc hỗ
+                trợ RTSPS (RTSP qua TLS) như một cổng lắng nghe độc lập, mã hoá toàn bộ kết nối — hãy NAT/forward
+                cổng RTSPS ra WAN thay vì cổng RTSP thường.
+              </p>
+
+              <p style="margin:0;color:#4ade80"><strong>✓ Cách 1 — tự động, khuyến nghị (nếu đã cấu hình <code>api.acme_domain</code> cho HTTPS Web UI):</strong>
+                RTSP sẽ dùng chung luôn chứng chỉ Let's Encrypt mà go2rtc <em>tự xin và tự gia hạn</em> cho Web UI —
+                không cần certbot, không cần đường dẫn file chứng chỉ nào cả. Chỉ cần thêm <strong>một dòng</strong>
+                vào mục <code>rtsp:</code> trong <code>go2rtc.yaml</code>:</p>
+              <pre style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.5rem .6rem;overflow:auto;font-size:.72rem;margin:0">api:
+  listen: ":1984"
+  tls_listen: ":443"
+  acme_domain: "dieuhanh.utmc.io.vn"
+  acme_email: "you@example.com"
+
+rtsp:
+  listen: ":8554"          # giữ lại cho LAN (tuỳ chọn)
+  tls_listen: ":8556"      # ← chỉ cần thêm dòng này — RTSPS tự dùng chứng chỉ ACME ở trên</pre>
+              <p style="margin:0">Khởi động lại go2rtc (chỉ cần chạy file thực thi như bình thường) — cả HTTPS
+                (443) lẫn RTSPS (8556) đều tự có chứng chỉ hợp lệ, tự gia hạn định kỳ, không cần thao tác gì thêm.
+                Sau đó NAT/forward cả 2 cổng <strong>443</strong> và <strong>8556</strong> ra WAN (giữ 80 mở tạm thời/khi gia hạn cho thử thách ACME).
+                URL dùng bên ngoài: <code>rtsps://USER:PASS@dieuhanh.utmc.io.vn:8556/stream</code>.</p>
+
+              <p style="margin:.4rem 0 0">
+                <strong>Cách 2 — thủ công (nếu không dùng ACME cho Web UI):</strong> tự lấy chứng chỉ bằng certbot
+                và trỏ trực tiếp file cert/key:</p>
+              <pre style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.5rem .6rem;overflow:auto;font-size:.72rem;margin:0">sudo certbot certonly --standalone -d dieuhanh.utmc.io.vn</pre>
+              <pre style="background:var(--surface2);border:1px solid var(--border);border-radius:6px;padding:.5rem .6rem;overflow:auto;font-size:.72rem;margin:0">rtsp:
+  listen: ":8554"
+  tls_listen: ":8556"
+  tls_cert: "/etc/letsencrypt/live/dieuhanh.utmc.io.vn/fullchain.pem"
+  tls_key: "/etc/letsencrypt/live/dieuhanh.utmc.io.vn/privkey.pem"</pre>
+              <p style="margin:0;color:var(--text-muted)">Cách này cần tự renew chứng chỉ mỗi ~90 ngày (crontab
+                <code>certbot renew</code> + restart go2rtc, hoặc <code>--deploy-hook</code>). Cách 1 không có
+                nhược điểm này vì go2rtc tự gia hạn.</p>
+            </div>
+          </details>
+
+      <p style="font-size:.76rem;color:var(--text-muted);margin:0">
+        Tài khoản dịch vụ RTSP (xem/đổi mật khẩu) vẫn nằm ở <a href="/admin.html" style="color:var(--accent)">Admin → Settings → RTSP Server Security</a>.
+      </p>
+      </div>
+    </div>
+
     <!-- ── Endpoint reference (admin only) ── -->
     <div class="doc-section admin-section" style="display:none">
       <h2 style="font-size:.95rem;margin-bottom:.75rem;padding-bottom:.4rem;border-bottom:1px solid var(--border);">Endpoint Reference</h2>
@@ -653,6 +721,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   // Show admin-only sections
   if (adminUser) {
     document.querySelectorAll('.admin-section').forEach(el => el.style.display = '');
+    // deep link (e.g. from Admin → Settings): the target only exists once shown
+    if (location.hash.length > 1) {
+      const target = document.getElementById(decodeURIComponent(location.hash.slice(1)));
+      if (target) setTimeout(() => target.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50);
+    }
   }
 
   const token = getToken() || '';
