@@ -267,9 +267,11 @@ var tabExtraPaths = map[string][]string{
 	// since today it reads the exact same backend data.
 	TabDashboard3: {"/api/dashboard", "/api/heatmap-cfg", "/api/traveltime/appearance", "/api/traveltime/forecast", "/api/vietmap/route", "/api/traffic/data", "/api/trafficflow/hourly"},
 	TabLog:        {"/api/log"},
-	TabConfig:     {"/api/config", "/api/restart"},
-	TabCounting:   {"/api/counting"},
-	TabIncidents:  {"/api/incidents"},
+	// The "API mở" guide shown on the API Docs page (internal/openapi/docs.go).
+	TabAPIDocs:   {"/api/open-docs"},
+	TabConfig:    {"/api/config", "/api/restart"},
+	TabCounting:  {"/api/counting"},
+	TabIncidents: {"/api/incidents"},
 	// /api/traveltime/appearance here too: the "Top 10 tuyến đường" panel
 	// colors its TTI bars by the same admin-configured tiers Dashboard/
 	// Dashboard 02 use, and this is a read of a shared display config
@@ -527,6 +529,12 @@ func isPublicPath(path string) bool {
 		if path == p {
 			return true
 		}
+	}
+	// Read-only open API for other systems (internal/openapi): there is no
+	// go2rtc user on the other end, each handler authenticates its caller by
+	// X-API-Key against the Integration store itself.
+	if strings.HasPrefix(path, "/api/open/v1/") {
+		return true
 	}
 	// Everything that is NOT under /api/ is a static file — served without auth.
 	// The Go binary embeds www/*.html, www/*.js, www/*.css etc.

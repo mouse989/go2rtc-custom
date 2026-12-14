@@ -154,3 +154,45 @@ func TestUserCanAccessPathAIAnalyze(t *testing.T) {
 		t.Fatal("a viewer with neither AllowAIAnalyze nor AllowAIWatch must not reach /api/ai-analyze/model")
 	}
 }
+
+// The read-only open API authenticates by X-API-Key inside its own handlers,
+// so the JWT middleware must let /api/open/v1/* through — and nothing broader.
+func TestOpenAPIPathsArePublicToTheJWTMiddleware(t *testing.T) {
+	for _, p := range []string{"/api/open/v1/incidents", "/api/open/v1/jam-points", "/api/open/v1/tti-routes", "/api/open/v1/ping"} {
+		if !isPublicPath(p) {
+			t.Errorf("%s should be public", p)
+		}
+	}
+	for _, p := range []string{"/api/open", "/api/open/v2/incidents", "/api/incidents", "/api/openx/v1/incidents"} {
+		if isPublicPath(p) {
+			t.Errorf("%s must not be public", p)
+		}
+	}
+}
+
+// The "API mở" guide behind the API Docs page is for users holding that tab —
+// not public, and not for viewers without it.
+func TestOpenDocsPathBelongsToTheAPIDocsTab(t *testing.T) {
+	found := false
+	for _, p := range tabExtraPaths[TabAPIDocs] {
+		if p == "/api/open-docs" {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("/api/open-docs must be allowed for the api_docs tab")
+	}
+	if isPublicPath("/api/open-docs") {
+		t.Error("/api/open-docs must require login")
+	}
+	for tab, paths := range tabExtraPaths {
+		if tab == TabAPIDocs {
+			continue
+		}
+		for _, p := range paths {
+			if p == "/api/open-docs" {
+				t.Errorf("tab %s unexpectedly grants /api/open-docs", tab)
+			}
+		}
+	}
+}
