@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/internal/apilog"
 	"github.com/AlexxIT/go2rtc/internal/auth"
 )
 
@@ -189,6 +190,7 @@ func guard(next func(http.ResponseWriter, *http.Request, *auth.Integration)) htt
 			return
 		}
 		auth.RecordIntegrationAuthSuccess(ip)
+		apilog.SetActor(r.Context(), integ.Name)
 		if ok, retry := allow(integ.ID); !ok {
 			w.Header().Set("Retry-After", strconv.Itoa(retry))
 			writeError(w, http.StatusTooManyRequests, "rate_limited", "rate limit exceeded for this key ("+strconv.Itoa(rateLimitPerMin)+" requests per minute)")

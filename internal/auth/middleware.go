@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/AlexxIT/go2rtc/internal/apilog"
 )
 
 // ── Presence tracking ──────────────────────────────────────────────
@@ -125,6 +127,7 @@ func Middleware(next http.Handler) http.Handler {
 
 		// Allow internal loopback requests from the counting module
 		if isInternalRequest(r) {
+			apilog.Skip(r.Context()) // the server talking to itself, not an API caller
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -146,6 +149,8 @@ func Middleware(next http.Handler) http.Handler {
 			respondUnauthorized(w, r)
 			return
 		}
+
+		apilog.SetUser(r.Context(), user.Username)
 
 		// A user who must still set their own password can only reach the
 		// handful of endpoints needed to do that (or to give up and log
