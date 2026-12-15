@@ -37,6 +37,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/internal/apilog"
 	"github.com/AlexxIT/go2rtc/internal/auth"
 )
 
@@ -176,6 +177,7 @@ func handleOmniaPush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.RecordIntegrationAuthSuccess(ip)
+	apilog.SetActor(r.Context(), integration.Name)
 
 	if allowed, retryAfterSec := checkPushRateLimit(integration.ID); !allowed {
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSec))

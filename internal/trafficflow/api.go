@@ -44,6 +44,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/internal/apilog"
 	"github.com/AlexxIT/go2rtc/internal/auth"
 )
 
@@ -222,6 +223,7 @@ func handlePush(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.RecordIntegrationAuthSuccess(ip)
+	apilog.SetActor(r.Context(), integration.Name)
 
 	if allowed, retryAfterSec := checkPushRateLimit(integration.ID); !allowed {
 		logPushAttempt(PushLogEntry{RemoteIP: ip, AuthResult: "rate_limited_integration", Integration: integration.Name, HTTPStatus: http.StatusTooManyRequests})

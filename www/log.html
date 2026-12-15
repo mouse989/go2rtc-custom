@@ -44,6 +44,16 @@
 .sev.low    { background:#1d4ed822; color:#60a5fa; }
 .sev.medium { background:#92400e22; color:#fbbf24; }
 .sev.high   { background:#7f1d1d22; color:#f87171; }
+.mt { display:inline-block; min-width:3.6em; text-align:center; padding:.05rem .4rem; border-radius:4px; font-size:.68rem; font-weight:700; }
+.mt-GET    { background:#1d4ed822; color:#60a5fa; }
+.mt-POST   { background:#14532d33; color:#4ade80; }
+.mt-PUT, .mt-PATCH { background:#92400e22; color:#fbbf24; }
+.mt-DELETE { background:#7f1d1d22; color:#f87171; }
+.st-2 { color:var(--green,#3fb950); font-weight:600; }
+.st-3 { color:#60a5fa; font-weight:600; }
+.st-4 { color:#fbbf24; font-weight:600; }
+.st-5 { color:var(--red,#f85149); font-weight:600; }
+.api-q { color:var(--text-muted); word-break:break-all; }
 .res-ok  { color:var(--green,#3fb950); font-weight:600; }
 .res-bad { color:var(--red,#f85149); font-weight:600; }
 
@@ -168,6 +178,7 @@
   <div class="page-tabs">
     <button class="page-tab active" id="tabBtnServer">Server Logs</button>
     <button class="page-tab" id="tabBtnAccess">Nhật ký truy cập camera</button>
+    <button class="page-tab" id="tabBtnApi">🌐 Log API (GET/POST)</button>
     <button class="page-tab" id="tabBtnSummary">Tổng hợp truy cập</button>
     <button class="page-tab" id="tabBtnLogin">Lịch sử đăng nhập</button>
     <button class="page-tab" id="tabBtnSubAdmin">🛡 Sub Admin</button>
@@ -222,6 +233,68 @@
         <table class="log-table">
           <thead><tr><th class="log-time">Thời gian</th><th>User</th><th>Camera</th><th style="width:110px">Loại stream</th></tr></thead>
           <tbody id="accBody"><tr><td colspan="4" class="log-empty">Loading…</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <div class="content" id="tabApiLog" style="display:none">
+    <div id="apiCfgBar" style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-bottom:.7rem;padding:.55rem .8rem;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:.8rem">
+      <span id="apiCfgText" style="flex:1;min-width:220px">Đang tải trạng thái…</span>
+      <select id="apiCfgMinutes" class="btn btn-sm" style="cursor:pointer" title="Tự tắt sau (khi bật)">
+        <option value="0">Không tự tắt</option>
+        <option value="60">Tự tắt sau 1 giờ</option>
+        <option value="360">Tự tắt sau 6 giờ</option>
+        <option value="1440" selected>Tự tắt sau 24 giờ</option>
+        <option value="4320">Tự tắt sau 3 ngày</option>
+      </select>
+      <button class="btn btn-sm" id="apiCfgBtn">…</button>
+    </div>
+    <div class="log-toolbar">
+      <label style="font-size:.78rem;color:var(--text-muted)">Từ ngày
+        <input type="date" id="apiFrom" class="btn btn-sm" style="margin-left:.3rem">
+      </label>
+      <label style="font-size:.78rem;color:var(--text-muted)">Đến ngày
+        <input type="date" id="apiTo" class="btn btn-sm" style="margin-left:.3rem">
+      </label>
+      <select id="apiMethod" class="btn btn-sm" style="cursor:pointer" title="Lọc theo phương thức">
+        <option value="">Mọi phương thức</option>
+        <option value="GET">GET</option>
+        <option value="POST">POST</option>
+        <option value="WRITE">Ghi (POST/PUT/PATCH/DELETE)</option>
+        <option value="PUT">PUT</option>
+        <option value="DELETE">DELETE</option>
+      </select>
+      <select id="apiStatus" class="btn btn-sm" style="cursor:pointer" title="Lọc theo kết quả">
+        <option value="">Mọi kết quả</option>
+        <option value="2xx">2xx thành công</option>
+        <option value="3xx">3xx chuyển hướng</option>
+        <option value="4xx">4xx lỗi yêu cầu / bị từ chối</option>
+        <option value="5xx">5xx lỗi máy chủ</option>
+        <option value="error">Mọi lỗi (4xx + 5xx)</option>
+      </select>
+      <input type="text" id="apiSearch" class="btn btn-sm" placeholder="Tìm đường dẫn / user / IP / key…" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" style="min-width:200px">
+      <button class="btn btn-sm" id="btnApiFilter">🔍 Lọc</button>
+      <label style="font-size:.76rem;color:var(--text-muted);display:inline-flex;align-items:center;gap:.3rem">
+        <input type="checkbox" id="apiAuto"> Tự làm mới (5 giây)
+      </label>
+      <span class="spacer"></span>
+      <span class="log-count" id="apiCount">—</span>
+    </div>
+    <p style="font-size:.72rem;color:var(--text-muted);margin:.1rem 0 .6rem">
+      Khi bật, ghi mọi yêu cầu tới <code>/api/…</code> (kể cả bị từ chối 401/403) — ghi phương thức, đường dẫn, kết quả, người gọi và IP.
+      Không lưu nội dung gửi lên, mật khẩu hay token. Giữ 30 ngày. Yêu cầu nội bộ của chính server và việc xem log này không được ghi.
+    </p>
+
+    <div class="log-wrap">
+      <div class="log-scroll" id="apiScroll">
+        <table class="log-table">
+          <thead><tr>
+            <th class="log-time">Thời gian</th><th style="width:70px">Method</th><th>Đường dẫn</th>
+            <th style="width:60px">Mã</th><th style="width:80px" title="Thời gian server xử lý yêu cầu">Xử lý</th><th>User / API key</th>
+            <th>IP</th><th style="width:90px">Xác thực</th>
+          </tr></thead>
+          <tbody id="apiBody"><tr><td colspan="8" class="log-empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -542,6 +615,96 @@ async function loadAccessLog() {
 
 document.getElementById('btnAccFilter').addEventListener('click', loadAccessLog);
 document.getElementById('accSearch').addEventListener('input', renderAccessLog);
+
+// ── API request log (GET/POST …), admin only ────────────────────
+let apiEntries = null;
+const API_LOG_LIMIT = 2000;
+
+function fmtApiTime(iso) {
+  try { return new Date(iso).toLocaleString('vi-VN', { hour12: false }); }
+  catch { return iso || '—'; }
+}
+
+function fmtMs(ms) {
+  if (ms == null) return '—';
+  return ms >= 1000 ? (ms / 1000).toFixed(1) + ' s' : ms + ' ms';
+}
+
+function renderApiLog(data) {
+  const rows = (data && data.entries) || [];
+  document.getElementById('apiCount').textContent = data
+    ? (data.truncated
+        ? `${rows.length.toLocaleString('vi-VN')} mới nhất / ${data.total.toLocaleString('vi-VN')} yêu cầu`
+        : `${data.total.toLocaleString('vi-VN')} yêu cầu`)
+    : '—';
+  document.getElementById('apiBody').innerHTML = rows.length
+    ? rows.map(e => {
+        const who = e.actor ? `🔑 ${escHtml(e.actor)}` : escHtml(e.user || '');
+        const q = e.query ? `<span class="api-q">?${escHtml(e.query)}</span>` : '';
+        const st = Math.floor((e.status || 0) / 100);
+        return `<tr title="${escHtml(e.ua || '')}">
+          <td class="log-time">${escHtml(fmtApiTime(e.time))}</td>
+          <td><span class="mt mt-${escHtml(e.method)}">${escHtml(e.method)}</span></td>
+          <td class="log-msg">${escHtml(e.path)}${q}</td>
+          <td class="st-${st}">${e.status}</td>
+          <td style="white-space:nowrap">${fmtMs(e.ms)}</td>
+          <td>${who}</td>
+          <td>${escHtml(e.ip || '')}</td>
+          <td style="color:var(--text-muted)">${escHtml(e.auth || '')}</td>
+        </tr>`;
+      }).join('')
+    : '<tr><td colspan="8" class="log-empty">Không có yêu cầu nào khớp trong khoảng ngày đã chọn.</td></tr>';
+}
+
+let apiCfg = null;
+
+function renderApiCfg() {
+  const txt = document.getElementById('apiCfgText'), btn = document.getElementById('apiCfgBtn');
+  if (!apiCfg) { txt.textContent = 'Không tải được trạng thái ghi log.'; btn.style.display = 'none'; return; }
+  btn.style.display = '';
+  if (apiCfg.active) {
+    txt.innerHTML = '<span class="st-2">● Đang BẬT ghi log</span>' +
+      (apiCfg.until ? ` — tự tắt lúc ${escHtml(new Date(apiCfg.until).toLocaleString('vi-VN', { hour12: false }))}` : ' — không tự tắt');
+    btn.textContent = '⏹ Tắt ghi log';
+  } else {
+    txt.innerHTML = '<span style="color:var(--text-muted);font-weight:600">○ Đang TẮT</span> — không ghi yêu cầu mới (mặc định, vì log rất nhiều; chỉ bật khi debug). Các log đã ghi trước đó vẫn xem được bên dưới.';
+    btn.textContent = '⏺ Bật ghi log';
+  }
+}
+
+async function loadApiCfg() {
+  try { apiCfg = await apiFetch('/api/api-log/config'); } catch (e) { apiCfg = null; }
+  renderApiCfg();
+}
+
+document.getElementById('apiCfgBtn').addEventListener('click', async () => {
+  const enable = !(apiCfg && apiCfg.active);
+  try {
+    apiCfg = await apiFetch('/api/api-log/config', { method: 'POST', body: {
+      enabled: enable, minutes: enable ? Number(document.getElementById('apiCfgMinutes').value) : 0 } });
+    renderApiCfg();
+  } catch (e) { alert('Lỗi: ' + e.message); }
+});
+
+async function loadApiLog(quiet) {
+  if (!quiet) document.getElementById('apiBody').innerHTML = '<tr><td colspan="8" class="log-empty">Loading…</td></tr>';
+  try {
+    const params = new URLSearchParams({ limit: String(API_LOG_LIMIT) });
+    for (const [id, key] of [['apiFrom', 'from'], ['apiTo', 'to'], ['apiMethod', 'method'], ['apiStatus', 'status'], ['apiSearch', 'q']]) {
+      const v = document.getElementById(id).value.trim();
+      if (v) params.set(key, v);
+    }
+    apiEntries = await apiFetch('/api/api-log?' + params.toString());
+    renderApiLog(apiEntries);
+  } catch (e) {
+    document.getElementById('apiBody').innerHTML =
+      `<tr><td colspan="8" class="log-empty">Cannot load API log: ${escHtml(e.message)}</td></tr>`;
+  }
+}
+
+document.getElementById('btnApiFilter').addEventListener('click', () => loadApiLog());
+document.getElementById('apiSearch').addEventListener('keydown', e => { if (e.key === 'Enter') loadApiLog(); });
+for (const id of ['apiMethod', 'apiStatus']) document.getElementById(id).addEventListener('change', () => loadApiLog());
 
 // Populates a <select id="selectId"> with every username (plus whatever
 // "all" option is already there), used by any tab with a per-user filter.
@@ -911,6 +1074,7 @@ function switchLogTab(name) {
   const tabs = {
     server:  ['tabBtnServer', 'tabServerLog'],
     access:  ['tabBtnAccess', 'tabAccessLog'],
+    api:     ['tabBtnApi', 'tabApiLog'],
     summary: ['tabBtnSummary', 'tabSummary'],
     login:   ['tabBtnLogin', 'tabLoginLog'],
     subadmin: ['tabBtnSubAdmin', 'tabSubAdmin'],
@@ -924,6 +1088,7 @@ function switchLogTab(name) {
     document.getElementById(panelId).style.display = key === name ? '' : 'none';
   }
   if (name === 'access' && !accEntries.length) loadAccessLog();
+  if (name === 'api') { loadApiCfg(); if (!apiEntries) loadApiLog(); }
   if (name === 'summary') loadSummaryUsers();
   if (name === 'login' && !loginEntries.length) loadLoginLog();
   if (name === 'subadmin' && !subAdminEntries.length) loadSubAdminLog();
@@ -934,6 +1099,7 @@ function switchLogTab(name) {
 
 document.getElementById('tabBtnServer').addEventListener('click', () => switchLogTab('server'));
 document.getElementById('tabBtnAccess').addEventListener('click', () => switchLogTab('access'));
+document.getElementById('tabBtnApi').addEventListener('click', () => switchLogTab('api'));
 document.getElementById('tabBtnSummary').addEventListener('click', () => switchLogTab('summary'));
 document.getElementById('tabBtnLogin').addEventListener('click', () => switchLogTab('login'));
 document.getElementById('tabBtnSubAdmin').addEventListener('click', () => switchLogTab('subadmin'));
@@ -951,6 +1117,8 @@ document.getElementById('tabBtnLockouts').addEventListener('click', () => switch
     const today = new Date().toISOString().slice(0, 10);
     document.getElementById('accFrom').value = today;
     document.getElementById('accTo').value = today;
+    document.getElementById('apiFrom').value = today;
+    document.getElementById('apiTo').value = today;
     document.getElementById('summFrom').value = today;
     document.getElementById('summTo').value = today;
     document.getElementById('loginFrom').value = today;
@@ -968,6 +1136,7 @@ document.getElementById('tabBtnLockouts').addEventListener('click', () => switch
     } catch (e) { userLocEntries = null; }
   } else {
     document.getElementById('tabBtnAccess').style.display = 'none';
+    document.getElementById('tabBtnApi').style.display = 'none';
     document.getElementById('tabBtnSummary').style.display = 'none';
     document.getElementById('tabBtnLogin').style.display = 'none';
     document.getElementById('tabBtnSubAdmin').style.display = 'none';
@@ -980,6 +1149,10 @@ document.getElementById('tabBtnLockouts').addEventListener('click', () => switch
   // Live-ish view of currently locked accounts/IPs while that tab is open
   setInterval(() => {
     if (document.getElementById('tabLockouts').style.display !== 'none' && isAdmin()) loadLockouts();
+  }, 5000);
+  // API log: optional live refresh while its tab is open
+  setInterval(() => {
+    if (isAdmin() && document.getElementById('apiAuto').checked && document.getElementById('tabApiLog').style.display !== 'none') loadApiLog(true);
   }, 5000);
 })();
 </script>

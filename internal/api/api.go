@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/internal/apilog"
 	"github.com/AlexxIT/go2rtc/internal/app"
 	"github.com/AlexxIT/go2rtc/internal/auth"
 	"github.com/rs/zerolog"
@@ -74,6 +75,7 @@ func Init() {
 	}
 
 	Handler = auth.Middleware(Handler)           // 2nd - JWT auth + permission
+	Handler = apilog.Middleware(Handler)         // request log (outside auth, so refusals are logged too)
 	Handler = middlewareSecurityHeaders(Handler) // baseline hardening headers
 
 	// Tell proxy handlers where to forward loopback requests
