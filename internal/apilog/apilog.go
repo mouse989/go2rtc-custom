@@ -74,7 +74,7 @@ var (
 
 	// Paths never logged: the log viewers poll themselves, which would fill
 	// the log with the act of reading it.
-	skipPaths = map[string]bool{"/api/api-log": true, "/api/log": true}
+	skipPaths = map[string]bool{"/api/api-log": true, "/api/api-log/config": true, "/api/log": true}
 )
 
 func loadVN() *time.Location {
@@ -84,17 +84,25 @@ func loadVN() *time.Location {
 	return time.FixedZone("ICT", 7*3600)
 }
 
-// Init turns logging on, storing files in <config dir>/api_log.
+// Init prepares <config dir>/api_log. Logging itself starts OFF and is switched
+// on by an admin (Admin → Settings, or the Log page's "Log API" tab), because
+// it produces a lot of data and is only needed while debugging.
 func Init() {
 	log = app.GetLogger("apilog")
 	Start(filepath.Join(filepath.Dir(app.ConfigPath), "api_log"))
+	if st := GetStatus(); st.Active {
+		log.Info().Str("until", st.Until).Msg("[apilog] API request logging is ON (restored from its saved setting)")
+	} else {
+		log.Info().Msg("[apilog] API request logging is OFF — an admin can turn it on when debugging")
+	}
 }
 
-// Start enables logging into directory d (created if missing). Safe to call
-// again with another directory (tests); the writer goroutine starts once.
+// Start uses directory d (created if missing) for the log files and the saved
+// on/off setting, and loads that setting. Safe to call again with another
+// directory (tests); the writer goroutine starts once.
 func Start(d string) {
 	if err := os.MkdirAll(d, 0755); err != nil {
-		log.Error().Err(err).Msg("[apilog] cannot create log dir — API request logging is off")
+		log.Error().Err(err).Msg("[apilog] cannot create log dir — API request logging is unavailable")
 		return
 	}
 	started.Do(func() { // channels exist before logging is switched on
@@ -103,7 +111,88 @@ func Start(d string) {
 		go writer()
 	})
 	dir.Store(d)
+	loadConfig()
 	cleanup(time.Now())
+}
+
+// ── on/off setting ──────────────────────────────────────────────────
+
+// Config is the saved setting.
+type Config struct {
+	Enabled bool   `json:"enabled"`
+	Until   string `json:"until,omitempty"` // RFC3339: switches itself off at this time
+}
+
+// Status is Config plus whether logging is effectively on right now.
+type Status struct {
+	Enabled bool   `json:"enabled"` // saved switch
+	Until   string `json:"until"`   // "" = no auto-off
+	Active  bool   `json:"active"`  // enabled and not yet expired
+}
+
+var cfgPtr atomic.Pointer[Config]
+
+func currentConfig() Config {
+	if c := cfgPtr.Load(); c != nil {
+		return *c
+	}
+	return Config{}
+}
+
+func activeAt(c Config, now time.Time) bool {
+	if !c.Enabled {
+		return false
+	}
+	if c.Until == "" {
+		return true
+	}
+	t, err := time.Parse(time.RFC3339, c.Until)
+	return err != nil || now.Before(t)
+}
+
+// active reports whether requests are being logged right now.
+func active() bool { return activeAt(currentConfig(), time.Now()) }
+
+func configPath() string { return filepath.Join(logDir(), "config.json") }
+
+func loadConfig() {
+	c := Config{}
+	if data, err := os.ReadFile(configPath()); err == nil {
+		_ = json.Unmarshal(data, &c)
+	}
+	cfgPtr.Store(&c)
+}
+
+// GetStatus returns the saved setting and whether it is currently in effect.
+func GetStatus() Status {
+	c := currentConfig()
+	return Status{Enabled: c.Enabled, Until: c.Until, Active: activeAt(c, time.Now())}
+}
+
+// SetEnabled switches logging on or off. When turning on, forMinutes > 0 makes
+// it switch itself off after that long (so debugging logging is not left on).
+func SetEnabled(enabled bool, forMinutes int) (Status, error) {
+	if logDir() == "" {
+		return Status{}, errors.New("API request logging is unavailable (log directory could not be created)")
+	}
+	if forMinutes < 0 || forMinutes > 7*24*60 {
+		return Status{}, errors.New("minutes must be between 0 and 10080")
+	}
+	c := Config{Enabled: enabled}
+	if enabled && forMinutes > 0 {
+		c.Until = time.Now().In(vnLocation).Add(time.Duration(forMinutes) * time.Minute).Format(time.RFC3339)
+	}
+	data, _ := json.MarshalIndent(c, "", "  ")
+	tmp := configPath() + ".tmp"
+	if err := os.WriteFile(tmp, data, 0644); err != nil {
+		return Status{}, err
+	}
+	if err := os.Rename(tmp, configPath()); err != nil {
+		return Status{}, err
+	}
+	cfgPtr.Store(&c)
+	log.Info().Bool("enabled", enabled).Str("until", c.Until).Msg("[apilog] API request logging setting changed")
+	return GetStatus(), nil
 }
 
 func logDir() string {
@@ -325,7 +414,7 @@ func (w *recWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 func (w *recWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 func shouldLog(r *http.Request) bool {
-	if logDir() == "" {
+	if !active() {
 		return false
 	}
 	p := r.URL.Path

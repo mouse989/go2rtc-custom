@@ -74,6 +74,7 @@ func Init() {
 
 	http.HandleFunc("/api/access-log", handleQuery)
 	http.HandleFunc("/api/api-log", handleAPILog)
+	http.HandleFunc("/api/api-log/config", handleAPILogConfig)
 }
 
 // Record schedules one access-log entry for (user, stream, kind). If another

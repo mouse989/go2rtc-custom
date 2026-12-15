@@ -13,6 +13,9 @@ import (
 // refuses is still recorded — with its 401 and how it tried to authenticate.
 func TestRefusedRequestsAreLoggedByTheRealChain(t *testing.T) {
 	apilog.Start(t.TempDir())
+	if _, err := apilog.SetEnabled(true, 0); err != nil {
+		t.Fatal(err)
+	}
 	h := apilog.Middleware(auth.Middleware(http.NotFoundHandler()))
 
 	req := httptest.NewRequest(http.MethodPost, "/api/incidents?token=abc", nil)

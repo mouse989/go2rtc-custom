@@ -239,6 +239,17 @@
   </div>
 
   <div class="content" id="tabApiLog" style="display:none">
+    <div id="apiCfgBar" style="display:flex;align-items:center;gap:.6rem;flex-wrap:wrap;margin-bottom:.7rem;padding:.55rem .8rem;border:1px solid var(--border);border-radius:8px;background:var(--surface);font-size:.8rem">
+      <span id="apiCfgText" style="flex:1;min-width:220px">Đang tải trạng thái…</span>
+      <select id="apiCfgMinutes" class="btn btn-sm" style="cursor:pointer" title="Tự tắt sau (khi bật)">
+        <option value="0">Không tự tắt</option>
+        <option value="60">Tự tắt sau 1 giờ</option>
+        <option value="360">Tự tắt sau 6 giờ</option>
+        <option value="1440" selected>Tự tắt sau 24 giờ</option>
+        <option value="4320">Tự tắt sau 3 ngày</option>
+      </select>
+      <button class="btn btn-sm" id="apiCfgBtn">…</button>
+    </div>
     <div class="log-toolbar">
       <label style="font-size:.78rem;color:var(--text-muted)">Từ ngày
         <input type="date" id="apiFrom" class="btn btn-sm" style="margin-left:.3rem">
@@ -271,7 +282,7 @@
       <span class="log-count" id="apiCount">—</span>
     </div>
     <p style="font-size:.72rem;color:var(--text-muted);margin:.1rem 0 .6rem">
-      Mọi yêu cầu tới <code>/api/…</code> (kể cả bị từ chối 401/403) — ghi phương thức, đường dẫn, kết quả, người gọi và IP.
+      Khi bật, ghi mọi yêu cầu tới <code>/api/…</code> (kể cả bị từ chối 401/403) — ghi phương thức, đường dẫn, kết quả, người gọi và IP.
       Không lưu nội dung gửi lên, mật khẩu hay token. Giữ 30 ngày. Yêu cầu nội bộ của chính server và việc xem log này không được ghi.
     </p>
 
@@ -644,6 +655,36 @@ function renderApiLog(data) {
       }).join('')
     : '<tr><td colspan="8" class="log-empty">Không có yêu cầu nào khớp trong khoảng ngày đã chọn.</td></tr>';
 }
+
+let apiCfg = null;
+
+function renderApiCfg() {
+  const txt = document.getElementById('apiCfgText'), btn = document.getElementById('apiCfgBtn');
+  if (!apiCfg) { txt.textContent = 'Không tải được trạng thái ghi log.'; btn.style.display = 'none'; return; }
+  btn.style.display = '';
+  if (apiCfg.active) {
+    txt.innerHTML = '<span class="st-2">● Đang BẬT ghi log</span>' +
+      (apiCfg.until ? ` — tự tắt lúc ${escHtml(new Date(apiCfg.until).toLocaleString('vi-VN', { hour12: false }))}` : ' — không tự tắt');
+    btn.textContent = '⏹ Tắt ghi log';
+  } else {
+    txt.innerHTML = '<span style="color:var(--text-muted);font-weight:600">○ Đang TẮT</span> — không ghi yêu cầu mới (mặc định, vì log rất nhiều; chỉ bật khi debug). Các log đã ghi trước đó vẫn xem được bên dưới.';
+    btn.textContent = '⏺ Bật ghi log';
+  }
+}
+
+async function loadApiCfg() {
+  try { apiCfg = await apiFetch('/api/api-log/config'); } catch (e) { apiCfg = null; }
+  renderApiCfg();
+}
+
+document.getElementById('apiCfgBtn').addEventListener('click', async () => {
+  const enable = !(apiCfg && apiCfg.active);
+  try {
+    apiCfg = await apiFetch('/api/api-log/config', { method: 'POST', body: {
+      enabled: enable, minutes: enable ? Number(document.getElementById('apiCfgMinutes').value) : 0 } });
+    renderApiCfg();
+  } catch (e) { alert('Lỗi: ' + e.message); }
+});
 
 async function loadApiLog(quiet) {
   if (!quiet) document.getElementById('apiBody').innerHTML = '<tr><td colspan="8" class="log-empty">Loading…</td></tr>';
@@ -1047,7 +1088,7 @@ function switchLogTab(name) {
     document.getElementById(panelId).style.display = key === name ? '' : 'none';
   }
   if (name === 'access' && !accEntries.length) loadAccessLog();
-  if (name === 'api' && !apiEntries) loadApiLog();
+  if (name === 'api') { loadApiCfg(); if (!apiEntries) loadApiLog(); }
   if (name === 'summary') loadSummaryUsers();
   if (name === 'login' && !loginEntries.length) loadLoginLog();
   if (name === 'subadmin' && !subAdminEntries.length) loadSubAdminLog();

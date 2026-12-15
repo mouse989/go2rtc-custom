@@ -16,7 +16,10 @@ func newDir(t *testing.T) string {
 	t.Helper()
 	d := t.TempDir()
 	Start(d)
-	t.Cleanup(func() { dir.Store("") })
+	if _, err := SetEnabled(true, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dir.Store(""); cfgPtr.Store(&Config{}) })
 	return d
 }
 
@@ -273,5 +276,59 @@ func TestRangesAcrossDaysTornLinesAndRetention(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(d, y1.Format("2006-01-02")+".jsonl")); err != nil {
 		t.Error("recent files must be kept")
+	}
+}
+
+// Logging is OFF until an admin turns it on; the setting survives a restart,
+// can expire by itself, and old entries stay readable while it is off.
+func TestOnOffSettingDefaultOffPersistsAndExpires(t *testing.T) {
+	d := t.TempDir()
+	Start(d)
+	t.Cleanup(func() { dir.Store(""); cfgPtr.Store(&Config{}) })
+	h := Middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+
+	if st := GetStatus(); st.Enabled || st.Active {
+		t.Fatalf("fresh install must start OFF: %+v", st)
+	}
+	serve(h, http.MethodGet, "/api/while-off", nil)
+	if all(t, Filter{}).Total != 0 {
+		t.Error("nothing may be logged while off")
+	}
+
+	st, err := SetEnabled(true, 0)
+	if err != nil || !st.Active || st.Until != "" {
+		t.Fatalf("turn on: %+v %v", st, err)
+	}
+	serve(h, http.MethodGet, "/api/while-on", nil)
+
+	// a restart reads the saved setting back
+	cfgPtr.Store(&Config{})
+	Start(d)
+	if !GetStatus().Active {
+		t.Error("the setting should survive a restart")
+	}
+
+	// turning off keeps what was logged
+	if _, err := SetEnabled(false, 0); err != nil {
+		t.Fatal(err)
+	}
+	serve(h, http.MethodGet, "/api/after-off", nil)
+	res := all(t, Filter{})
+	if res.Total != 1 || res.Entries[0].Path != "/api/while-on" {
+		t.Errorf("entries after turning off: %+v", res.Entries)
+	}
+
+	// auto-off
+	st, err = SetEnabled(true, 30)
+	if err != nil || !st.Active || st.Until == "" {
+		t.Fatalf("turn on for 30 minutes: %+v %v", st, err)
+	}
+	now := time.Now()
+	c := currentConfig()
+	if !activeAt(c, now.Add(29*time.Minute)) || activeAt(c, now.Add(31*time.Minute)) {
+		t.Errorf("auto-off boundary wrong for until=%s", c.Until)
+	}
+	if _, err := SetEnabled(true, -1); err == nil {
+		t.Error("negative minutes must be rejected")
 	}
 }
