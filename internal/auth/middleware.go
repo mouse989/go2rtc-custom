@@ -115,6 +115,7 @@ func Middleware(next http.Handler) http.Handler {
 		// loopback calls) is always exempt, and the whole check is a no-op
 		// unless an admin has turned it on.
 		if !geoBlockAllows(clientIP(r)) {
+			apilog.SetReason(r.Context(), "bị chặn theo quốc gia (geo-block)")
 			respondGeoBlocked(w, r)
 			return
 		}
@@ -134,22 +135,34 @@ func Middleware(next http.Handler) http.Handler {
 
 		token := extractToken(r)
 		if token == "" {
+			apilog.SetReason(r.Context(), "không có token")
 			respondUnauthorized(w, r)
 			return
 		}
 
-		claims, err := ParseToken(token)
+		claims, err := parseTokenClaims(token)
 		if err != nil {
+			if claims != nil { // genuine signature, just expired: we know whose it was
+				apilog.SetUser(r.Context(), claims.Username)
+				apilog.SetReason(r.Context(), "token hết hạn")
+			} else {
+				apilog.SetReason(r.Context(), "token không hợp lệ")
+			}
 			respondUnauthorized(w, r)
 			return
 		}
 
 		user, ok := GetUser(claims.Username)
 		if !ok || !user.Enabled {
+			apilog.SetUser(r.Context(), claims.Username)
+			if !ok {
+				apilog.SetReason(r.Context(), "tài khoản không còn tồn tại")
+			} else {
+				apilog.SetReason(r.Context(), "tài khoản bị vô hiệu hóa")
+			}
 			respondUnauthorized(w, r)
 			return
 		}
-
 		apilog.SetUser(r.Context(), user.Username)
 
 		// A user who must still set their own password can only reach the
@@ -157,12 +170,14 @@ func Middleware(next http.Handler) http.Handler {
 		// out) — everything else, including admin's own default access,
 		// is blocked until they change it.
 		if user.MustChangePassword && !mustChangePasswordAllowedPaths[r.URL.Path] {
+			apilog.SetReason(r.Context(), "phải đổi mật khẩu trước")
 			http.Error(w, "password change required", http.StatusForbidden)
 			return
 		}
 
 		// Check path permission
 		if !userCanAccessPath(user, r.URL.Path) {
+			apilog.SetReason(r.Context(), "không có quyền truy cập đường dẫn này")
 			onUnauthorizedAccess(user.Username, clientIP(r), r.URL.Path)
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
@@ -176,6 +191,7 @@ func Middleware(next http.Handler) http.Handler {
 		if user.Role != RoleAdmin {
 			if scope := deviceScopeForPath(r.URL.Path); scope != "" && user.RequiresDeviceBindingFor(scope) {
 				if !requestHasVerifiedDevice(r, user.Username) {
+					apilog.SetReason(r.Context(), "cần xác minh thiết bị ("+scope+")")
 					respondDeviceVerificationRequired(w, scope)
 					return
 				}

@@ -47,9 +47,10 @@ type Entry struct {
 	DurationMs int64  `json:"ms"`
 	Bytes      int64  `json:"bytes"`
 	IP         string `json:"ip"`
-	User       string `json:"user,omitempty"`  // logged-in username
-	Actor      string `json:"actor,omitempty"` // API-key integration name (open API, pushes)
-	Auth       string `json:"auth,omitempty"`  // bearer | cookie | api_key | query_token | none
+	User       string `json:"user,omitempty"`   // logged-in username
+	Actor      string `json:"actor,omitempty"`  // API-key integration name (open API, pushes)
+	Auth       string `json:"auth,omitempty"`   // bearer | cookie | api_key | query_token | none
+	Reason     string `json:"reason,omitempty"` // why a request was refused (expired token, no permission …)
 	UA         string `json:"ua,omitempty"`
 }
 
@@ -326,6 +327,7 @@ type ctxKey struct{}
 type Recorder struct {
 	mu        sync.Mutex
 	user, act string
+	reason    string
 	skip      bool
 	hijacked  bool
 }
@@ -340,6 +342,15 @@ func SetUser(ctx context.Context, user string) {
 	if r := fromContext(ctx); r != nil {
 		r.mu.Lock()
 		r.user = user
+		r.mu.Unlock()
+	}
+}
+
+// SetReason records why the request was refused (shown in the log).
+func SetReason(ctx context.Context, reason string) {
+	if r := fromContext(ctx); r != nil {
+		r.mu.Lock()
+		r.reason = reason
 		r.mu.Unlock()
 	}
 }
@@ -441,7 +452,7 @@ func Middleware(next http.Handler) http.Handler {
 		finished := false
 		defer func() {
 			rec.mu.Lock()
-			skip, user, actor, hijacked := rec.skip, rec.user, rec.act, rec.hijacked
+			skip, user, actor, reason, hijacked := rec.skip, rec.user, rec.act, rec.reason, rec.hijacked
 			rec.mu.Unlock()
 			if skip {
 				return
@@ -458,7 +469,7 @@ func Middleware(next http.Handler) http.Handler {
 			record(Entry{
 				Time: start.In(vnLocation).Format(time.RFC3339), Method: r.Method, Path: r.URL.Path,
 				Query: redactQuery(r.URL.Query()), Status: status, DurationMs: time.Since(start).Milliseconds(),
-				Bytes: rw.bytes, IP: remoteIP(r), User: user, Actor: actor, Auth: authKind(r), UA: trunc(r.UserAgent(), 160),
+				Bytes: rw.bytes, IP: remoteIP(r), User: user, Actor: actor, Reason: reason, Auth: authKind(r), UA: trunc(r.UserAgent(), 160),
 			})
 		}()
 		next.ServeHTTP(rw, r)
@@ -580,7 +591,7 @@ func (f Filter) match(e Entry, q string) bool {
 	if q == "" {
 		return true
 	}
-	hay := strings.ToLower(e.Path + " " + e.Query + " " + e.User + " " + e.Actor + " " + e.IP + " " + e.UA + " " + e.Method)
+	hay := strings.ToLower(e.Path + " " + e.Query + " " + e.User + " " + e.Actor + " " + e.Reason + " " + e.IP + " " + e.UA + " " + e.Method)
 	return strings.Contains(hay, q)
 }
 
