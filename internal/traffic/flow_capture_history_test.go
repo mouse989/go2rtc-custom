@@ -1,6 +1,8 @@
 package traffic
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -74,28 +76,91 @@ func TestScanNearTimePerRegionPicksMostRecentAtOrBeforeTarget(t *testing.T) {
 	}
 }
 
-func TestListFlowRoadsExcludesUnnamedAndOutOfRange(t *testing.T) {
+func TestListFlowRoadsIdentifiesSectionByNameAndFirstPoint(t *testing.T) {
 	resetFlowCaptureDB(t)
 
 	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
 	seedFlowScan(t, "Quận 1", "Đường A", base, 2.0, 8.0, 8.5, 10.80, 106.70, 10.81, 106.71)
-	seedFlowScan(t, "Quận 1", "", base, 2.0, 8.0, 8.5, 10.82, 106.72, 10.83, 106.73) // unnamed — excluded
+	// Same name, same region, DIFFERENT physical section (other first point).
+	seedFlowScan(t, "Quận 1", "Đường A", base, 2.0, 8.0, 8.5, 11.00, 106.60, 11.01, 106.61)
+	// Same section seen again in a later scan — still ONE entry.
+	seedFlowScan(t, "Quận 1", "Đường A", base.Add(10*time.Minute), 2.0, 8.0, 8.5, 10.80, 106.70, 10.81, 106.71)
+	// Unnamed section: identified by its first point alone.
+	seedFlowScan(t, "Quận 1", "", base, 2.0, 8.0, 8.5, 10.82, 106.72, 10.83, 106.73)
+	// Out of the queried range.
 	seedFlowScan(t, "Quận 1", "Đường C (ngoài khoảng)", base.AddDate(0, 0, 10), 2.0, 8.0, 8.5, 10.84, 106.74, 10.85, 106.75)
 
-	roads, err := listFlowRoads(base.Add(-time.Hour), base.Add(time.Hour))
+	roads, err := listFlowRoads(base.Add(-time.Hour), base.Add(time.Hour), nil)
 	if err != nil {
 		t.Fatalf("listFlowRoads: %v", err)
 	}
-	if len(roads) != 1 || roads[0].Description != "Đường A" {
-		t.Fatalf("expected only Đường A in range, got %+v", roads)
+	if len(roads) != 3 {
+		t.Fatalf("expected 3 sections (2 x Đường A + 1 unnamed), got %+v", roads)
+	}
+	named := 0
+	for _, r := range roads {
+		if r.Description == "Đường A" {
+			named++
+		}
+		if r.Description == "Đường C (ngoài khoảng)" {
+			t.Errorf("out-of-range road listed: %+v", r)
+		}
+		if r.LengthM <= 0 {
+			t.Errorf("section without length: %+v", r)
+		}
+	}
+	if named != 2 {
+		t.Errorf("same-named sections must stay separate, got %d: %+v", named, roads)
 	}
 
-	if _, err := listFlowRoads(time.Time{}, base); err == nil {
+	if _, err := listFlowRoads(time.Time{}, base, nil); err == nil {
 		t.Error("expected error for zero from, got nil")
 	}
 }
 
-func TestComputeRoadHourlyStatsFindsPeakHourAndRespectsLevels(t *testing.T) {
+// Two sections that share a name are analysed separately when the first
+// point is given, and merged only in the legacy name-only mode.
+func TestComputeRoadHourlyStatsSeparatesSameNamedSections(t *testing.T) {
+	resetFlowCaptureDB(t)
+	base := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC) // 07:00 VN
+	// section 1: congested; section 2 (other place, same name): free flowing
+	seedFlowScan(t, "Quận 1", "Đường A", base, 1.0, 8.0, 9.5, 10.80, 106.70, 10.81, 106.71)
+	seedFlowScan(t, "Quận 1", "Đường A", base, 7.5, 8.0, 2.0, 11.00, 106.60, 11.01, 106.61)
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+	lv := []string{"D", "E", "F"}
+
+	lat1, lng1 := 10.80, 106.70
+	r1, err := computeRoadHourlyStats("Quận 1", "Đường A", &lat1, &lng1, from, to, lv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r1.Slots[14].Count != 1 || r1.Slots[14].WorstCount != 1 {
+		t.Errorf("section 1 slot 07:00 = %+v, want Count=1 WorstCount=1", r1.Slots[14])
+	}
+	lat2, lng2 := 11.00, 106.60
+	r2, _ := computeRoadHourlyStats("Quận 1", "Đường A", &lat2, &lng2, from, to, lv)
+	if r2.Slots[14].Count != 1 || r2.Slots[14].WorstCount != 0 {
+		t.Errorf("section 2 slot 07:00 = %+v, want Count=1 WorstCount=0", r2.Slots[14])
+	}
+	// Unnamed section selectable by its first point.
+	seedFlowScan(t, "Quận 1", "", base, 1.0, 8.0, 9.5, 10.90, 106.80, 10.91, 106.81)
+	lat3, lng3 := 10.90, 106.80
+	r3, err := computeRoadHourlyStats("Quận 1", "", &lat3, &lng3, from, to, lv)
+	if err != nil || r3.Slots[14].Count != 1 {
+		t.Errorf("unnamed section: err=%v slot=%+v", err, r3.Slots[14])
+	}
+	// Legacy name-only mode merges both same-named sections.
+	rAll, _ := computeRoadHourlyStats("Quận 1", "Đường A", nil, nil, from, to, lv)
+	if rAll.Slots[14].Count != 2 {
+		t.Errorf("name-only mode Count = %d, want 2", rAll.Slots[14].Count)
+	}
+	// lat without lng is rejected.
+	if _, err := computeRoadHourlyStats("Quận 1", "Đường A", &lat1, nil, from, to, lv); err == nil {
+		t.Error("expected error when only lat is given")
+	}
+}
+
+func TestComputeRoadHourlyStatsFindsPeakSlotAndRespectsLevels(t *testing.T) {
 	resetFlowCaptureDB(t)
 
 	from := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
@@ -107,40 +172,178 @@ func TestComputeRoadHourlyStatsFindsPeakHourAndRespectsLevels(t *testing.T) {
 	// 14h VN-local (07:00 UTC): free-flowing, never congested.
 	seedFlowScan(t, "Quận 1", "Đường A", time.Date(2026, 11, 20, 7, 0, 0, 0, time.UTC),
 		7.5, 8.0, 2.0, 10.80, 106.70, 10.81, 106.71)
-	// A second, worse 7h VN-local reading — same hour bucket as the first.
+	// A second, worse reading at 07:30 VN-local (00:30 UTC) — the NEXT
+	// 30-minute slot, so it must not be merged into 07:00's slot.
 	seedFlowScan(t, "Quận 1", "Đường A", time.Date(2026, 11, 20, 0, 30, 0, 0, time.UTC),
 		1.0, 8.0, 9.5, 10.80, 106.70, 10.81, 106.71)
 
-	report, err := computeRoadHourlyStats("Quận 1", "Đường A", from, to, []string{"D", "E", "F"})
+	report, err := computeRoadHourlyStats("Quận 1", "Đường A", nil, nil, from, to, []string{"D", "E", "F"})
 	if err != nil {
 		t.Fatalf("computeRoadHourlyStats: %v", err)
 	}
-	if len(report.Hours) != 24 {
-		t.Fatalf("expected 24 hour buckets, got %d", len(report.Hours))
+	if len(report.Slots) != 48 || report.SlotMinutes != 30 {
+		t.Fatalf("expected 48 half-hour slots, got %d (step %d)", len(report.Slots), report.SlotMinutes)
 	}
-	if report.PeakHour != 7 {
-		t.Errorf("PeakHour = %d, want 7 (00:00/00:30 UTC == 07:00 VN local)", report.PeakHour)
+	if report.Slots[14].Label != "07:00" || report.Slots[15].Label != "07:30" || report.Slots[47].Label != "23:30" {
+		t.Errorf("bad slot labels: %q %q %q", report.Slots[14].Label, report.Slots[15].Label, report.Slots[47].Label)
 	}
-	h7 := report.Hours[7]
-	if h7.Count != 2 {
-		t.Errorf("hour 7: Count = %d, want 2", h7.Count)
+	s14, s15 := report.Slots[14], report.Slots[15]
+	if s14.Count != 1 || s14.WorstCount != 1 || s14.WorstRate != 1.0 {
+		t.Errorf("slot 07:00: %+v, want Count=1 WorstCount=1 WorstRate=1", s14)
 	}
-	if h7.WorstCount != 2 {
-		t.Errorf("hour 7: WorstCount = %d, want 2 (both readings congested)", h7.WorstCount)
+	if s15.Count != 1 || s15.WorstCount != 1 || s15.WorstRate != 1.0 {
+		t.Errorf("slot 07:30: %+v, want Count=1 WorstCount=1 WorstRate=1", s15)
 	}
-	if h7.WorstRate != 1.0 {
-		t.Errorf("hour 7: WorstRate = %v, want 1.0", h7.WorstRate)
+	// Equal rates → the higher AvgTTI (the slower 07:30 reading) is the peak.
+	if report.PeakSlot != 15 {
+		t.Errorf("PeakSlot = %d, want 15 (07:30, same rate as 07:00 but higher TTI)", report.PeakSlot)
 	}
-	h14 := report.Hours[14]
-	if h14.Count != 1 || h14.WorstCount != 0 {
-		t.Errorf("hour 14: Count=%d WorstCount=%d, want 1/0 (free-flowing)", h14.Count, h14.WorstCount)
+	s28 := report.Slots[28] // 14:00 VN-local
+	if s28.Count != 1 || s28.WorstCount != 0 {
+		t.Errorf("slot 14:00: Count=%d WorstCount=%d, want 1/0 (free-flowing)", s28.Count, s28.WorstCount)
 	}
 
 	// Out-of-range validation still enforced here too.
-	if _, err := computeRoadHourlyStats("Quận 1", "Đường A", to, from, []string{"D"}); err == nil {
+	if _, err := computeRoadHourlyStats("Quận 1", "Đường A", nil, nil, to, from, []string{"D"}); err == nil {
 		t.Error("expected error for to-before-from, got nil")
 	}
-	if _, err := computeRoadHourlyStats("Quận 1", "", from, to, []string{"D"}); err == nil {
+	if _, err := computeRoadHourlyStats("Quận 1", "", nil, nil, from, to, []string{"D"}); err == nil {
 		t.Error("expected error for empty description, got nil")
+	}
+}
+
+// The hourly-stats map matches a clicked road back to the (region,
+// description) pair /api/flowcapture/roads lists — so every geometry
+// result must carry its own region name.
+func TestBuildFlowLatestResponseStampsRegionName(t *testing.T) {
+	resetFlowCaptureDB(t)
+	setTestRegions(t, []Region{
+		{Name: "Quận 1", Enabled: true},
+		{Name: "Quận 3", Enabled: true},
+	})
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	for _, region := range []string{"Quận 1", "Quận 3"} {
+		results, _, err := parseFlowResults([]byte(realSampleJSON))
+		if err != nil {
+			t.Fatalf("parseFlowResults: %v", err)
+		}
+		if err := recordFlowScan(region, base, "", 0, []byte(realSampleJSON), results); err != nil {
+			t.Fatalf("recordFlowScan: %v", err)
+		}
+	}
+
+	scans, err := latestFlowScanPerRegion()
+	if err != nil {
+		t.Fatalf("latestFlowScanPerRegion: %v", err)
+	}
+	resp := buildFlowLatestResponse(scans)
+	if len(resp.Results) != 4 {
+		t.Fatalf("expected 2 results from each of 2 regions, got %d", len(resp.Results))
+	}
+	perRegion := map[string]int{}
+	for _, r := range resp.Results {
+		if r.RegionName == "" {
+			t.Fatalf("result %q has no regionName", r.Description)
+		}
+		perRegion[r.RegionName]++
+	}
+	if perRegion["Quận 1"] != 2 || perRegion["Quận 3"] != 2 {
+		t.Fatalf("regionName not stamped per source region: %+v", perRegion)
+	}
+}
+
+// A road seen earlier in the range but absent from the NEWEST scan must
+// still get geometry (the map used to draw only the latest scan, so most
+// roads in the picker had no line to click).
+func TestListFlowRoadGeometriesCoversRoadsOutsideLatestScan(t *testing.T) {
+	resetFlowCaptureDB(t)
+	roadGeomMu.Lock()
+	roadGeomCache = map[string][][2]float64{}
+	roadGeomMu.Unlock()
+
+	var recordAt func(region string, at time.Time, name, shiftLat string)
+	record := func(region string, at time.Time, name string) { recordAt(region, at, name, "") }
+	recordAt = func(region string, at time.Time, name, shiftLat string) {
+		raw := strings.ReplaceAll(realSampleJSON, "Duong Nguyen Thi Thap", name)
+		if shiftLat != "" { // move the named road's first point → a different physical section
+			raw = strings.ReplaceAll(raw, "10.73097", shiftLat)
+		}
+		results, _, err := parseFlowResults([]byte(raw))
+		if err != nil {
+			t.Fatalf("parseFlowResults: %v", err)
+		}
+		if err := recordFlowScan(region, at, "", 0, []byte(raw), results); err != nil {
+			t.Fatalf("recordFlowScan: %v", err)
+		}
+	}
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	record("Q1", base, "Đường Cũ")
+	record("Q1", base.Add(time.Hour), "Đường Mới")
+	record("Q3", base.Add(2*time.Hour), "Đường Cũ")                  // same name, other region
+	recordAt("Q1", base.Add(30*time.Minute), "Đường Cũ", "10.55555") // same name+region, other place
+
+	res, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour), nil)
+	if err != nil {
+		t.Fatalf("listFlowRoadGeometries: %v", err)
+	}
+	got := map[string]int{}
+	for _, r := range res.Roads {
+		got[fmt.Sprintf("%s|%s|%.5f", r.RegionName, r.Description, r.FirstLat)] = len(r.Points)
+	}
+	for _, k := range []string{"Q1|Đường Cũ|10.73097", "Q1|Đường Cũ|10.55555", "Q1|Đường Mới|10.73097", "Q3|Đường Cũ|10.73097"} {
+		if got[k] < 2 {
+			t.Errorf("section %q has no geometry: %+v", k, got)
+		}
+	}
+	if res.Missing != 0 || res.Partial {
+		t.Errorf("Missing=%d Partial=%v, want 0/false", res.Missing, res.Partial)
+	}
+	// Second call is served from cache and gives the same answer: 4 named
+	// sections + the sample's unnamed one in each of the 2 regions.
+	res2, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour), nil)
+	if err != nil || len(res2.Roads) != 6 {
+		t.Fatalf("cached call: err=%v roads=%d", err, len(res2.Roads))
+	}
+	if _, err := listFlowRoadGeometries(time.Time{}, base, nil); err == nil {
+		t.Error("expected range validation error")
+	}
+}
+
+// "Mức ùn tính" filters the road list (and the map's geometries) to the
+// sections that reached one of the chosen LOS levels in the range.
+func TestListFlowRoadsFiltersByLevels(t *testing.T) {
+	resetFlowCaptureDB(t)
+	roadGeomMu.Lock()
+	roadGeomCache = map[string][][2]float64{}
+	roadGeomMu.Unlock()
+
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ { // congested 3 times
+		seedFlowScan(t, "Quận 1", "Đường Ùn", base.Add(time.Duration(i)*5*time.Minute), 1.0, 8.0, 9.5, 10.80, 106.70, 10.81, 106.71)
+	}
+	seedFlowScan(t, "Quận 1", "Đường Thoáng", base, 7.5, 8.0, 2.0, 10.90, 106.80, 10.91, 106.81)
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+
+	all, err := listFlowRoads(from, to, nil)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("no filter: err=%v roads=%+v", err, all)
+	}
+	for _, r := range all {
+		if r.LevelCount != r.ScanCount {
+			t.Errorf("no filter: LevelCount %d should equal ScanCount %d", r.LevelCount, r.ScanCount)
+		}
+	}
+	got, err := listFlowRoads(from, to, []string{"d", "E", "f", "zz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Description != "Đường Ùn" || got[0].ScanCount != 3 || got[0].LevelCount != 3 {
+		t.Fatalf("D/E/F filter: want only Đường Ùn with 3/3, got %+v", got)
+	}
+	geo, err := listFlowRoadGeometries(from, to, []string{"D", "E", "F"})
+	// The seeded scans carry no raw geometry ("{}"), so the congested road is
+	// reported Missing — but the free-flowing one must not be considered at all.
+	if err != nil || geo.Missing != 1 || geo.Partial || len(geo.Roads) != 0 {
+		t.Fatalf("geometry filter: want Missing=1 (only Đường Ùn considered), got err=%v %+v", err, geo)
 	}
 }

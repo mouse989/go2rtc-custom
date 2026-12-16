@@ -292,9 +292,9 @@
           <thead><tr>
             <th class="log-time">Thời gian</th><th style="width:70px">Method</th><th>Đường dẫn</th>
             <th style="width:60px">Mã</th><th style="width:80px" title="Thời gian server xử lý yêu cầu">Xử lý</th><th>User / API key</th>
-            <th>IP</th><th style="width:90px">Xác thực</th>
+            <th>IP</th><th style="width:90px">Xác thực</th><th>Lý do từ chối</th>
           </tr></thead>
-          <tbody id="apiBody"><tr><td colspan="8" class="log-empty">Loading…</td></tr></tbody>
+          <tbody id="apiBody"><tr><td colspan="9" class="log-empty">Loading…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -651,9 +651,10 @@ function renderApiLog(data) {
           <td>${who}</td>
           <td>${escHtml(e.ip || '')}</td>
           <td style="color:var(--text-muted)">${escHtml(e.auth || '')}</td>
+          <td class="${e.reason ? 'st-4' : ''}" style="font-weight:400">${escHtml(e.reason || '')}</td>
         </tr>`;
       }).join('')
-    : '<tr><td colspan="8" class="log-empty">Không có yêu cầu nào khớp trong khoảng ngày đã chọn.</td></tr>';
+    : '<tr><td colspan="9" class="log-empty">Không có yêu cầu nào khớp trong khoảng ngày đã chọn.</td></tr>';
 }
 
 let apiCfg = null;
@@ -687,7 +688,7 @@ document.getElementById('apiCfgBtn').addEventListener('click', async () => {
 });
 
 async function loadApiLog(quiet) {
-  if (!quiet) document.getElementById('apiBody').innerHTML = '<tr><td colspan="8" class="log-empty">Loading…</td></tr>';
+  if (!quiet) document.getElementById('apiBody').innerHTML = '<tr><td colspan="9" class="log-empty">Loading…</td></tr>';
   try {
     const params = new URLSearchParams({ limit: String(API_LOG_LIMIT) });
     for (const [id, key] of [['apiFrom', 'from'], ['apiTo', 'to'], ['apiMethod', 'method'], ['apiStatus', 'status'], ['apiSearch', 'q']]) {
@@ -698,7 +699,7 @@ async function loadApiLog(quiet) {
     renderApiLog(apiEntries);
   } catch (e) {
     document.getElementById('apiBody').innerHTML =
-      `<tr><td colspan="8" class="log-empty">Cannot load API log: ${escHtml(e.message)}</td></tr>`;
+      `<tr><td colspan="9" class="log-empty">Cannot load API log: ${escHtml(e.message)}</td></tr>`;
   }
 }
 

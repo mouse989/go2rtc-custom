@@ -70,6 +70,18 @@ func GenerateToken(u *User) (string, error) {
 
 // ParseToken validates a JWT string and returns its Claims.
 func ParseToken(token string) (*Claims, error) {
+	c, err := parseTokenClaims(token)
+	if err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+// parseTokenClaims verifies the signature and expiry. For a token whose
+// signature is genuine but which has expired it returns BOTH the claims and
+// errExpired, so callers can still say whose token it was (e.g. in the API
+// request log); for every other failure the claims are nil.
+func parseTokenClaims(token string) (*Claims, error) {
 	parts := strings.Split(token, ".")
 	if len(parts) != 3 {
 		return nil, errBadToken
@@ -95,7 +107,7 @@ func ParseToken(token string) (*Claims, error) {
 	}
 
 	if time.Now().Unix() > c.Exp {
-		return nil, errExpired
+		return &c, errExpired
 	}
 
 	return &c, nil

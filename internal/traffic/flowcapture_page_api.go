@@ -29,6 +29,7 @@ func registerFlowCapturePageHandlers() {
 	http.HandleFunc("/api/flowcapture/at", handleFlowCapturePageAt)
 	http.HandleFunc("/api/flowcapture/roads", handleFlowCapturePageRoads)
 	http.HandleFunc("/api/flowcapture/hourly-stats", handleFlowCapturePageHourlyStats)
+	http.HandleFunc("/api/flowcapture/road-geometries", handleFlowCapturePageRoadGeometries)
 	http.HandleFunc("/api/flowcapture/routes", handleFlowCapturePageRoutes)
 }
 
@@ -102,6 +103,10 @@ type flowGeometryLink struct {
 }
 
 type flowGeometryResult struct {
+	// RegionName is the scan region this result came from — together with
+	// Description it is the same (region, road) identity /api/flowcapture/roads
+	// lists, so the page can map a clicked road back to that road.
+	RegionName     string                   `json:"regionName,omitempty"`
 	Description    string                   `json:"description"`
 	LengthM        float64                  `json:"lengthM"`
 	Links          []flowGeometryLink       `json:"links"`
@@ -169,6 +174,14 @@ func resultsToGeometry(parsed []flowResult) []flowGeometryResult {
 	return out
 }
 
+// withRegionName stamps every result with the region it was scanned in.
+func withRegionName(rs []flowGeometryResult, region string) []flowGeometryResult {
+	for i := range rs {
+		rs[i].RegionName = region
+	}
+	return rs
+}
+
 // handleFlowCapturePageGeometry  GET /api/flowcapture/geometry?scanId=N
 // Re-parses one scan's raw_json (flow_capture_db.go stores it verbatim) and
 // returns the FULL geometry every result/link/subSegment carries — not
@@ -206,7 +219,7 @@ func handleFlowCapturePageGeometry(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, flowGeometryResponse{
 		ScanID: scanID, RegionName: meta.RegionName, ScannedAt: meta.ScannedAt, SourceUpdated: meta.SourceUpdated,
-		Results: resultsToGeometry(parsed),
+		Results: withRegionName(resultsToGeometry(parsed), meta.RegionName),
 	})
 }
 
@@ -269,7 +282,11 @@ func buildFlowLatestResponse(scans []FlowScanSummary) flowLatestResponse {
 		if err != nil {
 			continue
 		}
-		resp.Results = append(resp.Results, resultsToGeometry(parsed)...)
+		geo := resultsToGeometry(parsed)
+		for i := range geo {
+			geo[i].RegionName = s.RegionName
+		}
+		resp.Results = append(resp.Results, geo...)
 	}
 	return resp
 }
@@ -299,8 +316,18 @@ func handleFlowCapturePageAt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, buildFlowLatestResponse(scans))
 }
 
-// handleFlowCapturePageRoads  GET /api/flowcapture/roads?from=RFC3339&to=RFC3339
-// Distinct named roads seen in [from, to] — www/flowcapture.html's road
+// parseLevelsParam reads the optional ?levels=D,E,F filter (empty = none).
+func parseLevelsParam(r *http.Request) []string {
+	v := r.URL.Query().Get("levels")
+	if v == "" {
+		return nil
+	}
+	return normalizeLevels(strings.Split(v, ","))
+}
+
+// handleFlowCapturePageRoads  GET /api/flowcapture/roads?from=RFC3339&to=RFC3339[&levels=E,F]
+// Distinct road sections seen in [from, to] — optionally only those that
+// reached one of ?levels= (LOS letters) — www/flowcapture.html's road
 // picker for the hourly-stats tool below. from/to are mandatory and
 // capped at maxFlowHistoryRangeDays apart (validateHistoryRange,
 // flow_capture_history.go) so this can never scan the whole, ever-growing
@@ -318,7 +345,7 @@ func handleFlowCapturePageRoads(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	roads, err := listFlowRoads(from, to)
+	roads, err := listFlowRoads(from, to, parseLevelsParam(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -326,9 +353,34 @@ func handleFlowCapturePageRoads(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, roads)
 }
 
+// handleFlowCapturePageRoadGeometries  GET /api/flowcapture/road-geometries?from=&to=
+// Polyline of every named road seen in [from, to] (not just the ones in
+// the latest scan) — the map under the hourly-stats charts. Same
+// from/to cap as /roads. See flow_road_geometry.go.
+func handleFlowCapturePageRoadGeometries(w http.ResponseWriter, r *http.Request) {
+	if !requireFlowCaptureViewer(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	res, err := listFlowRoadGeometries(from, to, parseLevelsParam(r))
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, res)
+}
+
 // handleFlowCapturePageHourlyStats  GET /api/flowcapture/hourly-stats
 //
-//	?region=&description=&from=RFC3339&to=RFC3339&levels=D,E,F
+//	?region=&description=&lat=&lng=&from=RFC3339&to=RFC3339&levels=D,E,F
 //
 // "Vào giờ nào trong ngày tuyến này hay đạt mức ùn [levels] nhất?" —
 // www/flowcapture.html's hourly LOS/TTI breakdown for one named road.
@@ -355,7 +407,27 @@ func handleFlowCapturePageHourlyStats(w http.ResponseWriter, r *http.Request) {
 		levels = strings.Split(v, ",")
 	}
 
-	report, err := computeRoadHourlyStats(region, description, from, to, levels)
+	// lat/lng = the section's first point (FlowRoadOption.FirstLat/Lng);
+	// together with region+description they identify one physical section.
+	var firstLat, firstLng *float64
+	if v := r.URL.Query().Get("lat"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			http.Error(w, "invalid lat", http.StatusBadRequest)
+			return
+		}
+		firstLat = &f
+	}
+	if v := r.URL.Query().Get("lng"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			http.Error(w, "invalid lng", http.StatusBadRequest)
+			return
+		}
+		firstLng = &f
+	}
+
+	report, err := computeRoadHourlyStats(region, description, firstLat, firstLng, from, to, levels)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
