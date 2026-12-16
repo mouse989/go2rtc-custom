@@ -81,10 +81,19 @@ func listFlowRoads(from, to time.Time) ([]FlowRoadOption, error) {
 	return out, rows.Err()
 }
 
-// HourlyLOSStats is one hour-of-day's (0-23, Vietnam local time) own
-// aggregate over the queried range, for one road.
-type HourlyLOSStats struct {
-	Hour       int     `json:"hour"`
+// hourlyStatsSlotMin is the width of one time-of-day bucket in the road
+// statistics (30 minutes → 48 slots per day).
+const (
+	hourlyStatsSlotMin = 30
+	hourlyStatsSlots   = 24 * 60 / hourlyStatsSlotMin
+)
+
+// SlotLOSStats is one 30-minute time-of-day slot's (Vietnam local time,
+// slot 0 = 00:00-00:29 … slot 47 = 23:30-23:59) own aggregate over the
+// queried range, for one road.
+type SlotLOSStats struct {
+	Slot       int     `json:"slot"`
+	Label      string  `json:"label"` // "HH:MM" of the slot's start
 	Count      int     `json:"count"`
 	AvgTTI     float64 `json:"avgTti"`
 	MaxTTI     float64 `json:"maxTti"`
@@ -92,25 +101,26 @@ type HourlyLOSStats struct {
 	WorstRate  float64 `json:"worstRate"`  // worstCount / count
 }
 
-// RoadHourlyReport is computeRoadHourlyStats' full result: a 24-entry
-// (always all 24 hours, zero-filled where there's no data) breakdown plus
-// the single worst hour for quick display.
+// RoadHourlyReport is computeRoadHourlyStats' full result: a 48-entry
+// (always all 48 half-hour slots, zero-filled where there's no data)
+// breakdown plus the single worst slot for quick display.
 type RoadHourlyReport struct {
-	RegionName  string           `json:"regionName"`
-	Description string           `json:"description"`
-	From        string           `json:"from"`
-	To          string           `json:"to"`
-	Levels      []string         `json:"levels"`
-	Hours       []HourlyLOSStats `json:"hours"`    // always len 24, index == hour
-	PeakHour    int              `json:"peakHour"` // -1 when no data at all in range
+	RegionName  string         `json:"regionName"`
+	Description string         `json:"description"`
+	From        string         `json:"from"`
+	To          string         `json:"to"`
+	Levels      []string       `json:"levels"`
+	SlotMinutes int            `json:"slotMinutes"`
+	Slots       []SlotLOSStats `json:"slots"`    // always len 48, index == slot
+	PeakSlot    int            `json:"peakSlot"` // -1 when no data at all in range
 }
 
-// computeRoadHourlyStats answers "vào giờ nào trong ngày tuyến này hay đạt
+// computeRoadHourlyStats answers "vào khung 30 phút nào trong ngày tuyến này hay đạt
 // mức ùn [levels] nhất?" for one (region, description) road over
 // [from, to]. levels is e.g. {"D","E","F"} or {"E","F"} — a reading
 // "counts" toward WorstCount/WorstRate when its own los_label is in that
-// set; PeakHour is the hour with the highest WorstRate (ties broken by
-// AvgTTI), among hours that have at least one reading.
+// set; PeakSlot is the slot with the highest WorstRate (ties broken by
+// AvgTTI), among slots that have at least one reading.
 func computeRoadHourlyStats(region, description string, from, to time.Time, levels []string) (*RoadHourlyReport, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
@@ -126,10 +136,12 @@ func computeRoadHourlyStats(region, description string, from, to time.Time, leve
 	report := &RoadHourlyReport{
 		RegionName: region, Description: description,
 		From: from.UTC().Format(time.RFC3339), To: to.UTC().Format(time.RFC3339),
-		Levels: levels, Hours: make([]HourlyLOSStats, 24), PeakHour: -1,
+		Levels: levels, SlotMinutes: hourlyStatsSlotMin, Slots: make([]SlotLOSStats, hourlyStatsSlots), PeakSlot: -1,
 	}
-	for h := 0; h < 24; h++ {
-		report.Hours[h].Hour = h
+	for i := range report.Slots {
+		report.Slots[i].Slot = i
+		m := i * hourlyStatsSlotMin
+		report.Slots[i].Label = fmt.Sprintf("%02d:%02d", m/60, m%60)
 	}
 	if flowCaptureDB == nil {
 		return report, nil
@@ -157,8 +169,8 @@ func computeRoadHourlyStats(region, description string, from, to time.Time, leve
 		if err != nil {
 			continue // malformed row — skip rather than fail the whole report
 		}
-		h := scannedAt.In(vnLocation).Hour()
-		hs := &report.Hours[h]
+		local := scannedAt.In(vnLocation)
+		hs := &report.Slots[(local.Hour()*60+local.Minute())/hourlyStatsSlotMin]
 		hs.Count++
 		hs.AvgTTI += ttiFused // running sum for now, divided below once Count is final
 		if ttiFused > hs.MaxTTI {
@@ -172,30 +184,30 @@ func computeRoadHourlyStats(region, description string, from, to time.Time, leve
 		return nil, fmt.Errorf("iterate hourly rows: %w", err)
 	}
 
-	for h := range report.Hours {
-		hs := &report.Hours[h]
+	for h := range report.Slots {
+		hs := &report.Slots[h]
 		if hs.Count > 0 {
 			hs.AvgTTI = round2(hs.AvgTTI / float64(hs.Count))
 			hs.WorstRate = round2(float64(hs.WorstCount) / float64(hs.Count))
 		}
 		hs.MaxTTI = round2(hs.MaxTTI)
 	}
-	// Pick the hour with the highest WorstRate, among hours that actually
+	// Pick the slot with the highest WorstRate, among slots that actually
 	// have data; ties go to the higher AvgTTI. A separate pass, after
-	// every hour's AvgTTI/WorstRate above is already finalized, so the
+	// every slot's AvgTTI/WorstRate above is already finalized, so the
 	// comparison never reads a not-yet-divided running sum.
-	for h := range report.Hours {
-		hs := &report.Hours[h]
+	for h := range report.Slots {
+		hs := &report.Slots[h]
 		if hs.Count == 0 {
 			continue
 		}
-		if report.PeakHour < 0 {
-			report.PeakHour = h
+		if report.PeakSlot < 0 {
+			report.PeakSlot = h
 			continue
 		}
-		best := &report.Hours[report.PeakHour]
+		best := &report.Slots[report.PeakSlot]
 		if hs.WorstRate > best.WorstRate || (hs.WorstRate == best.WorstRate && hs.AvgTTI > best.AvgTTI) {
-			report.PeakHour = h
+			report.PeakSlot = h
 		}
 	}
 	return report, nil

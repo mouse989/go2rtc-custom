@@ -206,7 +206,7 @@
       <h3><span>📊 Thống kê giờ ùn tắc theo tuyến đường</span></h3>
       <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 .8rem">
         Chọn khoảng ngày (tối đa 62 ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu) rồi chọn 1 tuyến đường để xem
-        giờ nào trong ngày tuyến đó hay đạt mức ùn đã chọn nhất.
+        khung 30 phút nào trong ngày tuyến đó hay đạt mức ùn đã chọn nhất.
       </p>
       <div class="fc-controls" style="margin-bottom:.6rem">
         <label style="display:inline-flex;align-items:center;gap:.3rem">Từ ngày <input type="date" id="fcHsFrom"></label>
@@ -229,11 +229,11 @@
         <div id="fcHsPeak" style="font-size:.85rem;font-weight:600;margin-bottom:.6rem"></div>
         <div style="display:flex;gap:1rem;flex-wrap:wrap">
           <div style="flex:1;min-width:300px">
-            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình theo giờ</div>
+            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình theo khung 30 phút</div>
             <div class="fc-chart-wrap"><canvas id="fcHsTtiChart"></canvas></div>
           </div>
           <div style="flex:1;min-width:300px">
-            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">Tỷ lệ đạt mức đã chọn theo giờ</div>
+            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">Tỷ lệ đạt mức đã chọn theo khung 30 phút</div>
             <div class="fc-chart-wrap"><canvas id="fcHsRateChart"></canvas></div>
           </div>
         </div>
@@ -880,23 +880,25 @@ async function loadFcHourlyStats() {
 function renderFcHourlyStats(report) {
   document.getElementById('fcHsResult').style.display = '';
   const peakEl = document.getElementById('fcHsPeak');
-  if (report.peakHour < 0) {
+  if (report.peakSlot < 0) {
     peakEl.textContent = 'Không có dữ liệu trong khoảng đã chọn';
   } else {
-    const h = report.hours[report.peakHour];
-    peakEl.textContent = `⚠ Giờ ùn tắc nhất: ${String(report.peakHour).padStart(2, '0')}h — ` +
+    const h = report.slots[report.peakSlot];
+    const endMin = (report.peakSlot + 1) * report.slotMinutes;
+    const endLabel = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
+    peakEl.textContent = `⚠ Khung giờ ùn tắc nhất: ${h.label}–${endLabel} — ` +
       `${(h.worstRate * 100).toFixed(0)}% số lần đạt mức ${report.levels.join(',')} (TTI TB ${h.avgTti.toFixed(2)}, ${h.count} lượt quét)`;
   }
 
   _fcHsCharts.forEach(c => c.destroy());
   _fcHsCharts = [];
-  const labels = report.hours.map(h => String(h.hour).padStart(2, '0') + 'h');
+  const labels = report.slots.map(h => h.label);
   const txt = getComputedStyle(document.documentElement).getPropertyValue('--text-secondary').trim() || '#888';
   const grid = 'rgba(128,128,128,.15)';
 
   _fcHsCharts.push(new Chart(document.getElementById('fcHsTtiChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: report.hours.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 3, maxBarThickness: 16 }] },
+    data: { labels, datasets: [{ data: report.slots.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 2, maxBarThickness: 10 }] },
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: { legend: { display: false } },
@@ -908,7 +910,7 @@ function renderFcHourlyStats(report) {
   }));
   _fcHsCharts.push(new Chart(document.getElementById('fcHsRateChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: report.hours.map(h => Math.round((h.worstRate || 0) * 100)), backgroundColor: '#f97316', borderRadius: 3, maxBarThickness: 16 }] },
+    data: { labels, datasets: [{ data: report.slots.map(h => Math.round((h.worstRate || 0) * 100)), backgroundColor: '#f97316', borderRadius: 2, maxBarThickness: 10 }] },
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => c.parsed.y + '%' } } },

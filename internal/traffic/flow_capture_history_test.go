@@ -95,7 +95,7 @@ func TestListFlowRoadsExcludesUnnamedAndOutOfRange(t *testing.T) {
 	}
 }
 
-func TestComputeRoadHourlyStatsFindsPeakHourAndRespectsLevels(t *testing.T) {
+func TestComputeRoadHourlyStatsFindsPeakSlotAndRespectsLevels(t *testing.T) {
 	resetFlowCaptureDB(t)
 
 	from := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
@@ -107,7 +107,8 @@ func TestComputeRoadHourlyStatsFindsPeakHourAndRespectsLevels(t *testing.T) {
 	// 14h VN-local (07:00 UTC): free-flowing, never congested.
 	seedFlowScan(t, "Quận 1", "Đường A", time.Date(2026, 11, 20, 7, 0, 0, 0, time.UTC),
 		7.5, 8.0, 2.0, 10.80, 106.70, 10.81, 106.71)
-	// A second, worse 7h VN-local reading — same hour bucket as the first.
+	// A second, worse reading at 07:30 VN-local (00:30 UTC) — the NEXT
+	// 30-minute slot, so it must not be merged into 07:00's slot.
 	seedFlowScan(t, "Quận 1", "Đường A", time.Date(2026, 11, 20, 0, 30, 0, 0, time.UTC),
 		1.0, 8.0, 9.5, 10.80, 106.70, 10.81, 106.71)
 
@@ -115,25 +116,26 @@ func TestComputeRoadHourlyStatsFindsPeakHourAndRespectsLevels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("computeRoadHourlyStats: %v", err)
 	}
-	if len(report.Hours) != 24 {
-		t.Fatalf("expected 24 hour buckets, got %d", len(report.Hours))
+	if len(report.Slots) != 48 || report.SlotMinutes != 30 {
+		t.Fatalf("expected 48 half-hour slots, got %d (step %d)", len(report.Slots), report.SlotMinutes)
 	}
-	if report.PeakHour != 7 {
-		t.Errorf("PeakHour = %d, want 7 (00:00/00:30 UTC == 07:00 VN local)", report.PeakHour)
+	if report.Slots[14].Label != "07:00" || report.Slots[15].Label != "07:30" || report.Slots[47].Label != "23:30" {
+		t.Errorf("bad slot labels: %q %q %q", report.Slots[14].Label, report.Slots[15].Label, report.Slots[47].Label)
 	}
-	h7 := report.Hours[7]
-	if h7.Count != 2 {
-		t.Errorf("hour 7: Count = %d, want 2", h7.Count)
+	s14, s15 := report.Slots[14], report.Slots[15]
+	if s14.Count != 1 || s14.WorstCount != 1 || s14.WorstRate != 1.0 {
+		t.Errorf("slot 07:00: %+v, want Count=1 WorstCount=1 WorstRate=1", s14)
 	}
-	if h7.WorstCount != 2 {
-		t.Errorf("hour 7: WorstCount = %d, want 2 (both readings congested)", h7.WorstCount)
+	if s15.Count != 1 || s15.WorstCount != 1 || s15.WorstRate != 1.0 {
+		t.Errorf("slot 07:30: %+v, want Count=1 WorstCount=1 WorstRate=1", s15)
 	}
-	if h7.WorstRate != 1.0 {
-		t.Errorf("hour 7: WorstRate = %v, want 1.0", h7.WorstRate)
+	// Equal rates → the higher AvgTTI (the slower 07:30 reading) is the peak.
+	if report.PeakSlot != 15 {
+		t.Errorf("PeakSlot = %d, want 15 (07:30, same rate as 07:00 but higher TTI)", report.PeakSlot)
 	}
-	h14 := report.Hours[14]
-	if h14.Count != 1 || h14.WorstCount != 0 {
-		t.Errorf("hour 14: Count=%d WorstCount=%d, want 1/0 (free-flowing)", h14.Count, h14.WorstCount)
+	s28 := report.Slots[28] // 14:00 VN-local
+	if s28.Count != 1 || s28.WorstCount != 0 {
+		t.Errorf("slot 14:00: Count=%d WorstCount=%d, want 1/0 (free-flowing)", s28.Count, s28.WorstCount)
 	}
 
 	// Out-of-range validation still enforced here too.
