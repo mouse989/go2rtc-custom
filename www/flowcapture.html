@@ -243,6 +243,15 @@
           🗺 Bản đồ toàn bộ tuyến / điểm / vùng — <b>bấm vào 1 tuyến màu cam</b> để phân tích riêng tuyến đó
           <span id="fcHsMapInfo"></span><span id="fcHsMapSel" style="font-weight:600"></span>
         </div>
+        <div id="fcHsLayerBar" style="display:flex;flex-wrap:wrap;align-items:center;gap:.4rem .9rem;font-size:.76rem;margin-bottom:.4rem">
+          <b>Lớp hiển thị:</b>
+          <label style="cursor:pointer"><input type="checkbox" id="fcHsShowRoutes" checked onchange="fcHsApplyLayerVisibility()"> Tuyến TTI theo dõi</label>
+          <span id="fcHsGisToggles" style="display:inline-flex;flex-wrap:wrap;gap:.4rem .9rem"></span>
+          <span id="fcHsGisAllNone" style="display:none">
+            <button type="button" class="btn-sm" onclick="fcHsSetAllGis(true)">Bật tất cả GIS</button>
+            <button type="button" class="btn-sm" onclick="fcHsSetAllGis(false)">Tắt tất cả GIS</button>
+          </span>
+        </div>
         <div id="fcHsMap"></div>
         <div class="fchs-legend">
           <span><i style="border-color:#f97316"></i>Tuyến có dữ liệu trong khoảng ngày (bấm để chọn)</span>
@@ -965,7 +974,7 @@ function fcHsBuildGisFeatures(gisLayers) {
   (gisLayers || []).forEach(l => {
     const color = l.color || '#0ea5e9';
     (l.features || []).forEach(f => {
-      const props = { label: f.label || '', layer: l.name || '', color };
+      const props = { label: f.label || '', layer: l.name || '', lid: l.id || '', color };
       if (f.kind === 'point' && isFinite(f.lat) && isFinite(f.lng)) {
         points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [f.lng, f.lat] }, properties: props });
         bounds = fcHsExtendBounds(bounds, f.lng, f.lat);
@@ -1034,6 +1043,59 @@ function fcHsInitMap(apiKey) {
   });
 }
 
+
+// ── Bật/tắt từng lớp GIS (và lớp tuyến TTI) trên bản đồ ─────────────
+let _fcHsGisLayers = [];    // [{id,name,color,count}]
+let _fcHsGisOn = {};        // layerId -> bool
+const FCHS_LS_KEY = 'fcHsGisLayersOn';
+
+function fcHsLoadSavedGisOn() {
+  try { return JSON.parse(localStorage.getItem(FCHS_LS_KEY) || 'null'); } catch (_) { return null; }
+}
+function fcHsSaveGisOn() {
+  try { localStorage.setItem(FCHS_LS_KEY, JSON.stringify(_fcHsGisOn)); } catch (_) { /* optional */ }
+}
+
+// Chọn trạng thái ban đầu: ưu tiên lựa chọn đã lưu của người xem, lớp mới
+// (chưa từng lưu) theo cờ default_on của lớp.
+function fcHsInitGisToggles(gisLayers) {
+  const saved = fcHsLoadSavedGisOn() || {};
+  _fcHsGisLayers = (gisLayers || []).map(l => ({ id: l.id, name: l.name || l.id, color: l.color || '#0ea5e9', count: (l.features || []).length }));
+  _fcHsGisOn = {};
+  _fcHsGisLayers.forEach((l, i) => {
+    const src = gisLayers[i];
+    _fcHsGisOn[l.id] = (l.id in saved) ? !!saved[l.id] : !!src.default_on;
+  });
+  const box = document.getElementById('fcHsGisToggles');
+  box.innerHTML = _fcHsGisLayers.map(l =>
+    `<label style="cursor:pointer;white-space:nowrap"><input type="checkbox" data-gis-layer="${escHtml(l.id)}" ${_fcHsGisOn[l.id] ? 'checked' : ''}>
+      <span style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${escHtml(l.color)};vertical-align:middle"></span>
+      ${escHtml(l.name)} <span style="color:var(--text-muted)">(${l.count})</span></label>`).join('');
+  box.querySelectorAll('input[data-gis-layer]').forEach(cb => cb.addEventListener('change', () => {
+    _fcHsGisOn[cb.dataset.gisLayer] = cb.checked;
+    fcHsSaveGisOn();
+    fcHsApplyLayerVisibility();
+  }));
+  document.getElementById('fcHsGisAllNone').style.display = _fcHsGisLayers.length ? '' : 'none';
+}
+
+function fcHsSetAllGis(on) {
+  _fcHsGisLayers.forEach(l => { _fcHsGisOn[l.id] = on; });
+  document.querySelectorAll('#fcHsGisToggles input[data-gis-layer]').forEach(cb => { cb.checked = on; });
+  fcHsSaveGisOn();
+  fcHsApplyLayerVisibility();
+}
+
+function fcHsApplyLayerVisibility() {
+  if (!_fcHsMapReady) return;
+  const m = _fcHsMap;
+  const ids = _fcHsGisLayers.filter(l => _fcHsGisOn[l.id]).map(l => l.id);
+  const f = ['in', ['get', 'lid'], ['literal', ids]];
+  ['fchs-gis-poly-fill', 'fchs-gis-poly-line', 'fchs-gis-line', 'fchs-gis-pt'].forEach(id => m.setFilter(id, f));
+  const vis = document.getElementById('fcHsShowRoutes').checked ? 'visible' : 'none';
+  m.setLayoutProperty('fchs-routes', 'visibility', vis);
+}
+
 function fcHsApplyMapData(d) {
   const m = _fcHsMap;
   m.getSource('fchs-roads').setData(fcHsFC(d.roads.features));
@@ -1048,6 +1110,7 @@ function fcHsApplyMapData(d) {
   _fcHsMapBounds = b;
   if (b) m.fitBounds(b, { padding: 40, maxZoom: 16, duration: 0 });
   fcHsHighlight(_fcHsSelIdx);
+  fcHsApplyLayerVisibility();
   m.resize();
 }
 
@@ -1098,6 +1161,7 @@ async function fcHsShowMap() {
     if (seq !== _fcHsMapSeq) return;
     const roadsData = fcHsBuildRoadFeatures(latest, _fcHsRoads);
     const gisData = fcHsBuildGisFeatures(gis);
+    fcHsInitGisToggles(gis);
     const routeData = await buildRouteSegmentsGeoJSON(routes || []);
     if (seq !== _fcHsMapSeq) return;
     const data = { roads: roadsData, gis: gisData, routes: routeData };
