@@ -206,7 +206,8 @@
       <h3><span>📊 Thống kê giờ ùn tắc theo tuyến đường</span></h3>
       <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 .8rem">
         Chọn khoảng ngày (tối đa 62 ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu) rồi chọn 1 tuyến đường để xem
-        khung 30 phút nào trong ngày tuyến đó hay đạt mức ùn đã chọn nhất.
+        khung 30 phút nào trong ngày tuyến đó hay đạt mức ùn đã chọn nhất. Mỗi đoạn đường được phân biệt theo
+        <b>vùng + tên + điểm đầu</b> (cùng tên nhưng ở vị trí khác là các đoạn riêng; đoạn không tên ghi “(không tên)”).
       </p>
       <div class="fc-controls" style="margin-bottom:.6rem">
         <label style="display:inline-flex;align-items:center;gap:.3rem">Từ ngày <input type="date" id="fcHsFrom"></label>
@@ -214,7 +215,7 @@
         <button id="btnFcHsLoadRoads" onclick="loadFcHsRoads()">Tải danh sách tuyến</button>
         <label style="display:inline-flex;align-items:center;gap:.3rem">
           Tuyến đường
-          <select id="fcHsRoad" style="min-width:220px" onchange="fcHsOnSelectChange()"><option value="">— Chọn khoảng ngày rồi tải danh sách —</option></select>
+          <select id="fcHsRoad" style="min-width:320px;max-width:560px" onchange="fcHsOnSelectChange()"><option value="">— Chọn khoảng ngày rồi tải danh sách —</option></select>
         </label>
         <span style="display:inline-flex;align-items:center;gap:.6rem">
           Mức ùn tính:
@@ -256,7 +257,7 @@
         <div class="fchs-legend">
           <span><i style="border-color:#f97316"></i>Tuyến có dữ liệu trong khoảng ngày (bấm để chọn)</span>
           <span><i style="border-color:#2563eb"></i>Tuyến đang chọn / phân tích</span>
-          <span><i style="border-color:#9ca3af"></i>Tuyến khác (không có tên / không có dữ liệu trong khoảng)</span>
+          <span><i style="border-color:#9ca3af"></i>Đoạn khác (ngoài khoảng ngày đã chọn)</span>
           <span><i style="border-color:#a855f7;border-top-style:dashed"></i>Tuyến TTI đang theo dõi</span>
           <span id="fcHsGisLegend"></span>
         </div>
@@ -840,7 +841,7 @@ async function loadFcHsRoads() {
       statusEl.textContent = 'Không có dữ liệu tuyến đường nào trong khoảng đã chọn';
       return;
     }
-    sel.innerHTML = _fcHsRoads.map((r, i) => `<option value="${i}">${escHtml(r.regionName)} — ${escHtml(r.description)}</option>`).join('');
+    sel.innerHTML = _fcHsRoads.map((r, i) => `<option value="${i}">${escHtml(fcHsRoadLabel(r))}</option>`).join('');
     statusEl.textContent = `✓ ${_fcHsRoads.length} tuyến đường`;
     _fcHsSelIdx = -1;
     fcHsShowMap(range);
@@ -866,7 +867,8 @@ async function loadFcHourlyStats() {
   statusEl.textContent = 'Đang phân tích...';
   try {
     const qs = new URLSearchParams({
-      region: road.regionName, description: road.description,
+      region: road.regionName, description: road.description || '',
+      lat: String(road.firstLat), lng: String(road.firstLng),
       from: range.from.toISOString(), to: range.to.toISOString(), levels: levels.join(','),
     });
     const report = await apiFetch('/api/flowcapture/hourly-stats?' + qs.toString());
@@ -935,7 +937,17 @@ let _fcHsRoadBounds = {};        // road idx -> bounds, for "zoom to selected"
 let _fcHsSelIdx = -1;
 let _fcHsMapSeq = 0;             // drops stale async results
 
-function fcHsRoadKey(region, description) { return (region || '') + '\u0001' + (description || ''); }
+// Một đoạn đường được định danh bằng vùng + tên + điểm đầu (làm tròn 5 số lẻ):
+// tên đường KHÔNG duy nhất — cùng tên có thể là các đoạn khác nhau, và có đoạn
+// không có tên.
+function fcHsRoadKey(region, description, lat, lng) {
+  return (region || '') + '\u0001' + (description || '') + '\u0001' + Number(lat).toFixed(5) + '\u0001' + Number(lng).toFixed(5);
+}
+const fcHsKeyOfRoad = r => fcHsRoadKey(r.regionName, r.description, r.firstLat, r.firstLng);
+function fcHsRoadLabel(r) {
+  const name = r.description || '(không tên)';
+  return `${r.regionName} — ${name} · ${r.lengthM || 0} m · (${Number(r.firstLat).toFixed(5)}, ${Number(r.firstLng).toFixed(5)})`;
+}
 
 function fcHsExtendBounds(b, lng, lat) {
   if (!b) return [[lng, lat], [lng, lat]];
@@ -951,7 +963,7 @@ function fcHsExtendBounds(b, lng, lat) {
 //            are not in the list (unnamed / no data in range) in gray.
 function fcHsBuildRoadFeatures(geoms, latest, roads) {
   const idxByKey = {};
-  (roads || []).forEach((r, i) => { idxByKey[fcHsRoadKey(r.regionName, r.description)] = i; });
+  (roads || []).forEach((r, i) => { idxByKey[fcHsKeyOfRoad(r)] = i; });
   const features = [];
   const roadBounds = {};
   let allBounds = null;
@@ -967,14 +979,15 @@ function fcHsBuildRoadFeatures(geoms, latest, roads) {
     });
   };
   (geoms && geoms.roads || []).forEach(g => {
-    const idx = idxByKey[fcHsRoadKey(g.regionName, g.description)];
+    const idx = idxByKey[fcHsKeyOfRoad(g)];
     if (idx === undefined || (g.points || []).length < 2) return;
     add(g.points.map(p => [p[1], p[0]]), idx, g.description, g.regionName);
   });
   (latest && latest.results || []).forEach(r => {
-    if (r.description && idxByKey[fcHsRoadKey(r.regionName, r.description)] !== undefined) return; // already drawn from geoms
     const pts = flattenResultPoints(r);
     if (pts.length < 2) return;
+    const first = r.links && r.links[0] && r.links[0].points && r.links[0].points[0];
+    if (first && idxByKey[fcHsRoadKey(r.regionName, r.description, first[0], first[1])] !== undefined) return; // already drawn from geoms
     add(pts.map(p => [p.lng, p.lat]), -1, r.description, r.regionName);
   });
   return { features, roadBounds, allBounds, matched: Object.keys(roadBounds).length };
@@ -1140,7 +1153,7 @@ function fcHsSelectRoad(idx, analyze) {
   sel.value = String(idx);
   fcHsHighlight(idx);
   const road = _fcHsRoads[idx];
-  document.getElementById('fcHsMapSel').textContent = ` · đang chọn: ${road.regionName} — ${road.description}`;
+  document.getElementById('fcHsMapSel').textContent = ` · đang chọn: ${fcHsRoadLabel(road)}`;
   if (analyze) loadFcHourlyStats();
 }
 

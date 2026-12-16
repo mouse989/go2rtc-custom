@@ -370,7 +370,7 @@ func handleFlowCapturePageRoadGeometries(w http.ResponseWriter, r *http.Request)
 
 // handleFlowCapturePageHourlyStats  GET /api/flowcapture/hourly-stats
 //
-//	?region=&description=&from=RFC3339&to=RFC3339&levels=D,E,F
+//	?region=&description=&lat=&lng=&from=RFC3339&to=RFC3339&levels=D,E,F
 //
 // "Vào giờ nào trong ngày tuyến này hay đạt mức ùn [levels] nhất?" —
 // www/flowcapture.html's hourly LOS/TTI breakdown for one named road.
@@ -397,7 +397,27 @@ func handleFlowCapturePageHourlyStats(w http.ResponseWriter, r *http.Request) {
 		levels = strings.Split(v, ",")
 	}
 
-	report, err := computeRoadHourlyStats(region, description, from, to, levels)
+	// lat/lng = the section's first point (FlowRoadOption.FirstLat/Lng);
+	// together with region+description they identify one physical section.
+	var firstLat, firstLng *float64
+	if v := r.URL.Query().Get("lat"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			http.Error(w, "invalid lat", http.StatusBadRequest)
+			return
+		}
+		firstLat = &f
+	}
+	if v := r.URL.Query().Get("lng"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil {
+			http.Error(w, "invalid lng", http.StatusBadRequest)
+			return
+		}
+		firstLng = &f
+	}
+
+	report, err := computeRoadHourlyStats(region, description, firstLat, firstLng, from, to, levels)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

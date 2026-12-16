@@ -15,7 +15,9 @@ package traffic
 // place that cap is enforced, called from every handler in this file.
 
 import (
+	"database/sql"
 	"fmt"
+	"math"
 	"time"
 )
 
@@ -39,19 +41,33 @@ func validateHistoryRange(from, to time.Time) error {
 	return nil
 }
 
-// FlowRoadOption is one (region, named road) pair seen at least once in a
-// queried range — www/flowcapture.html's road picker for the hourly-stats
-// tool.
+// FlowRoadOption is one road section seen at least once in a queried range
+// — www/flowcapture.html's road picker for the hourly-stats tool.
+//
+// A section's identity is (region, description, first point): the
+// description is NOT unique (the same street name is reused by physically
+// different sections — e.g. 2 "Duong Pham Ngoc Thach" sections 25 km
+// apart — and some sections have no name at all), so the first point of
+// the first link is part of the key. Coordinates are matched rounded to
+// 5 decimals (~1 m), the precision the source API gives.
 type FlowRoadOption struct {
-	RegionName  string `json:"regionName"`
-	Description string `json:"description"`
+	RegionName  string  `json:"regionName"`
+	Description string  `json:"description"` // "" for an unnamed section
+	FirstLat    float64 `json:"firstLat"`
+	FirstLng    float64 `json:"firstLng"`
+	LastLat     float64 `json:"lastLat"`
+	LastLng     float64 `json:"lastLng"`
+	LengthM     float64 `json:"lengthM"`
 }
 
-// listFlowRoads returns every distinct (region, description) pair with a
-// non-empty description seen within [from, to] — unnamed results
-// (description == "") are left out, same as tti_suggest.go's own
-// named-road grouping: there's no stable identity to pick a road by
-// without a name.
+// roundCoord rounds a coordinate to the 5-decimal precision used as part
+// of a road section's identity.
+func roundCoord(v float64) float64 { return math.Round(v*1e5) / 1e5 }
+
+// listFlowRoads returns every distinct road section (region, description,
+// first point) with a known first point seen within [from, to]. Unnamed
+// sections are included (description == ""): the first point alone
+// identifies them.
 func listFlowRoads(from, to time.Time) ([]FlowRoadOption, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
@@ -59,12 +75,17 @@ func listFlowRoads(from, to time.Time) ([]FlowRoadOption, error) {
 	if flowCaptureDB == nil {
 		return []FlowRoadOption{}, nil
 	}
+	// Bare columns next to MAX(fs.id) come from that same (latest) row.
 	rows, err := flowCaptureDB.Query(`
-		SELECT DISTINCT fsc.region_name, fs.description
+		SELECT fsc.region_name, fs.description,
+		       ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5),
+		       fs.last_lat, fs.last_lng, fs.length_m, MAX(fs.id)
 		FROM flow_segments fs
 		JOIN flow_scans fsc ON fsc.id = fs.scan_id
-		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1 AND fs.description != ''
-		ORDER BY fsc.region_name, fs.description
+		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
+		  AND fs.first_lat IS NOT NULL AND fs.first_lng IS NOT NULL
+		GROUP BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)
+		ORDER BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)
 	`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("query flow_segments: %w", err)
@@ -73,9 +94,13 @@ func listFlowRoads(from, to time.Time) ([]FlowRoadOption, error) {
 	out := []FlowRoadOption{}
 	for rows.Next() {
 		var o FlowRoadOption
-		if err := rows.Scan(&o.RegionName, &o.Description); err != nil {
+		var lastLat, lastLng sql.NullFloat64
+		var maxID int64
+		if err := rows.Scan(&o.RegionName, &o.Description, &o.FirstLat, &o.FirstLng, &lastLat, &lastLng, &o.LengthM, &maxID); err != nil {
 			return nil, fmt.Errorf("scan road row: %w", err)
 		}
+		o.LastLat, o.LastLng = roundCoord(lastLat.Float64), roundCoord(lastLng.Float64)
+		o.LengthM = math.Round(o.LengthM)
 		out = append(out, o)
 	}
 	return out, rows.Err()
@@ -107,6 +132,8 @@ type SlotLOSStats struct {
 type RoadHourlyReport struct {
 	RegionName  string         `json:"regionName"`
 	Description string         `json:"description"`
+	FirstLat    *float64       `json:"firstLat,omitempty"`
+	FirstLng    *float64       `json:"firstLng,omitempty"`
 	From        string         `json:"from"`
 	To          string         `json:"to"`
 	Levels      []string       `json:"levels"`
@@ -116,17 +143,22 @@ type RoadHourlyReport struct {
 }
 
 // computeRoadHourlyStats answers "vào khung 30 phút nào trong ngày tuyến này hay đạt
-// mức ùn [levels] nhất?" for one (region, description) road over
-// [from, to]. levels is e.g. {"D","E","F"} or {"E","F"} — a reading
+// mức ùn [levels] nhất?" for one road section over [from, to]. A section
+// is identified by (region, description, first point) — see FlowRoadOption;
+// firstLat/firstLng nil falls back to matching by name alone (then a name
+// is required), which merges every same-named section. levels is e.g. {"D","E","F"} or {"E","F"} — a reading
 // "counts" toward WorstCount/WorstRate when its own los_label is in that
 // set; PeakSlot is the slot with the highest WorstRate (ties broken by
 // AvgTTI), among slots that have at least one reading.
-func computeRoadHourlyStats(region, description string, from, to time.Time, levels []string) (*RoadHourlyReport, error) {
+func computeRoadHourlyStats(region, description string, firstLat, firstLng *float64, from, to time.Time, levels []string) (*RoadHourlyReport, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
 	}
-	if description == "" {
-		return nil, fmt.Errorf("description is required")
+	if (firstLat == nil) != (firstLng == nil) {
+		return nil, fmt.Errorf("lat and lng must be given together")
+	}
+	if firstLat == nil && description == "" {
+		return nil, fmt.Errorf("description (or lat+lng) is required")
 	}
 	wantLevel := map[string]bool{}
 	for _, l := range levels {
@@ -147,13 +179,20 @@ func computeRoadHourlyStats(region, description string, from, to time.Time, leve
 		return report, nil
 	}
 
-	rows, err := flowCaptureDB.Query(`
+	q := `
 		SELECT fsc.scanned_at, fs.tti_fused, fs.los_label
 		FROM flow_segments fs
 		JOIN flow_scans fsc ON fsc.id = fs.scan_id
 		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
-		  AND fsc.region_name = ? AND fs.description = ?
-	`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), region, description)
+		  AND fsc.region_name = ? AND fs.description = ?`
+	args := []any{from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), region, description}
+	if firstLat != nil {
+		q += ` AND ROUND(fs.first_lat, 5) = ? AND ROUND(fs.first_lng, 5) = ?`
+		args = append(args, roundCoord(*firstLat), roundCoord(*firstLng))
+		la, ln := roundCoord(*firstLat), roundCoord(*firstLng)
+		report.FirstLat, report.FirstLng = &la, &ln
+	}
+	rows, err := flowCaptureDB.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query flow_segments: %w", err)
 	}

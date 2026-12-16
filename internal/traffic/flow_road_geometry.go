@@ -31,6 +31,8 @@ const (
 type FlowRoadGeometry struct {
 	RegionName  string       `json:"regionName"`
 	Description string       `json:"description"`
+	FirstLat    float64      `json:"firstLat"`
+	FirstLng    float64      `json:"firstLng"`
 	Points      [][2]float64 `json:"points"`
 }
 
@@ -46,9 +48,16 @@ var (
 	roadGeomCache = map[string][][2]float64{}
 )
 
-type roadNeed struct{ region, desc string }
+// roadNeed is one road section's identity: (region, description, first
+// point rounded to 5 decimals) — see FlowRoadOption.
+type roadNeed struct {
+	region, desc string
+	lat, lng     float64
+}
 
-func roadGeomKey(region, description string) string { return region + "\x01" + description }
+func roadGeomKey(region, description string, lat, lng float64) string {
+	return fmt.Sprintf("%s\x01%s\x01%.5f\x01%.5f", region, description, roundCoord(lat), roundCoord(lng))
+}
 
 func joinResultPoints(fr flowResult) [][2]float64 {
 	var pts [][2]float64
@@ -67,11 +76,12 @@ func listFlowRoadGeometries(from, to time.Time) (*FlowRoadGeometries, error) {
 		return out, nil
 	}
 	rows, err := flowCaptureDB.Query(`
-		SELECT fsc.region_name, fs.description, MAX(fsc.id)
+		SELECT fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5), MAX(fsc.id)
 		FROM flow_segments fs
 		JOIN flow_scans fsc ON fsc.id = fs.scan_id
-		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1 AND fs.description != ''
-		GROUP BY fsc.region_name, fs.description
+		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
+		  AND fs.first_lat IS NOT NULL AND fs.first_lng IS NOT NULL
+		GROUP BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)
 	`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
 	if err != nil {
 		return nil, fmt.Errorf("query flow_segments: %w", err)
@@ -79,15 +89,17 @@ func listFlowRoadGeometries(from, to time.Time) (*FlowRoadGeometries, error) {
 	needed := map[string]roadNeed{} // key -> road still without geometry
 	scanOf := map[string]int64{}    // key -> latest scan containing it
 	allKeys := []string{}
+	identity := map[string]roadNeed{}
 	for rows.Next() {
 		var n roadNeed
 		var scanID int64
-		if err := rows.Scan(&n.region, &n.desc, &scanID); err != nil {
+		if err := rows.Scan(&n.region, &n.desc, &n.lat, &n.lng, &scanID); err != nil {
 			rows.Close()
 			return nil, fmt.Errorf("scan road geometry row: %w", err)
 		}
-		k := roadGeomKey(n.region, n.desc)
+		k := roadGeomKey(n.region, n.desc, n.lat, n.lng)
 		allKeys = append(allKeys, k)
+		identity[k] = n
 		scanOf[k] = scanID
 		needed[k] = n
 	}
@@ -155,20 +167,20 @@ func listFlowRoadGeometries(from, to time.Time) (*FlowRoadGeometries, error) {
 			out.Missing++
 			continue
 		}
-		var region, desc string
-		for i := 0; i < len(k); i++ {
-			if k[i] == 1 {
-				region, desc = k[:i], k[i+1:]
-				break
-			}
-		}
-		out.Roads = append(out.Roads, FlowRoadGeometry{RegionName: region, Description: desc, Points: pts})
+		n := identity[k]
+		out.Roads = append(out.Roads, FlowRoadGeometry{RegionName: n.region, Description: n.desc, FirstLat: n.lat, FirstLng: n.lng, Points: pts})
 	}
 	sort.Slice(out.Roads, func(i, j int) bool {
 		if out.Roads[i].RegionName != out.Roads[j].RegionName {
 			return out.Roads[i].RegionName < out.Roads[j].RegionName
 		}
-		return out.Roads[i].Description < out.Roads[j].Description
+		if out.Roads[i].Description != out.Roads[j].Description {
+			return out.Roads[i].Description < out.Roads[j].Description
+		}
+		if out.Roads[i].FirstLat != out.Roads[j].FirstLat {
+			return out.Roads[i].FirstLat < out.Roads[j].FirstLat
+		}
+		return out.Roads[i].FirstLng < out.Roads[j].FirstLng
 	})
 	return out, nil
 }
@@ -190,15 +202,15 @@ func resolveRoadsFromScan(scanID int64, needed map[string]roadNeed, found map[st
 		return false
 	}
 	for _, fr := range parsed {
-		if fr.Description == "" {
-			continue
-		}
-		k := roadGeomKey(meta.RegionName, fr.Description)
-		if _, want := needed[k]; !want {
-			continue
-		}
 		pts := joinResultPoints(fr)
-		if len(pts) < 2 {
+		// Same first point recordFlowScan stores in first_lat/first_lng:
+		// the first point of the FIRST link.
+		if len(pts) < 2 || len(fr.Links) == 0 || len(fr.Links[0].Points) == 0 {
+			continue
+		}
+		first := fr.Links[0].Points[0]
+		k := roadGeomKey(meta.RegionName, fr.Description, first[0], first[1])
+		if _, want := needed[k]; !want {
 			continue
 		}
 		found[k] = pts
