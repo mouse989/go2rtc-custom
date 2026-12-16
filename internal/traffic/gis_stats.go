@@ -90,7 +90,7 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 		return nil, err
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	layer, ok := gis.GetLayer(layerID)
 	if !ok {
@@ -344,7 +344,7 @@ func computeGisAreaTimeline(layerID, featureID string, from, to time.Time, minTT
 		return nil, fmt.Errorf("gis feature not found in layer: %s", featureID)
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 
 	tl := &GisAreaTimeline{

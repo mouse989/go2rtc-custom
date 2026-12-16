@@ -18,7 +18,6 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 )
 
@@ -61,37 +60,6 @@ type FlowRoadOption struct {
 	LengthM     float64 `json:"lengthM"`
 	ScanCount   int     `json:"scanCount"`  // readings of this section in the range
 	LevelCount  int     `json:"levelCount"` // …of which reached one of the requested levels (== ScanCount when no filter)
-}
-
-// normalizeLevels upper-cases and de-duplicates a LOS level list, keeping
-// only the single letters A-F; an empty result means "no level filter".
-func normalizeLevels(levels []string) []string {
-	seen := map[string]bool{}
-	out := []string{}
-	for _, l := range levels {
-		l = strings.ToUpper(strings.TrimSpace(l))
-		if len(l) == 1 && l[0] >= 'A' && l[0] <= 'F' && !seen[l] {
-			seen[l] = true
-			out = append(out, l)
-		}
-	}
-	return out
-}
-
-// levelHitExpr is the SQL boolean "this reading's los_label is one of
-// levels" and its bound args; with no levels it is a constant 1 (every
-// reading counts).
-func levelHitExpr(levels []string) (string, []any) {
-	if len(levels) == 0 {
-		return "1", nil
-	}
-	args := make([]any, len(levels))
-	ph := make([]string, len(levels))
-	for i, l := range levels {
-		args[i] = l
-		ph[i] = "?"
-	}
-	return "fs.los_label IN (" + strings.Join(ph, ",") + ")", args
 }
 
 // roundCoord rounds a coordinate to the 5-decimal precision used as part
@@ -170,7 +138,7 @@ type SlotLOSStats struct {
 	Count      int     `json:"count"`
 	AvgTTI     float64 `json:"avgTti"`
 	MaxTTI     float64 `json:"maxTti"`
-	WorstCount int     `json:"worstCount"` // readings whose los_label was one of the requested levels
+	WorstCount int     `json:"worstCount"` // readings whose TTI falls in one of the requested levels (current admin LOS table)
 	WorstRate  float64 `json:"worstRate"`  // worstCount / count
 }
 
@@ -185,6 +153,7 @@ type RoadHourlyReport struct {
 	From        string         `json:"from"`
 	To          string         `json:"to"`
 	Levels      []string       `json:"levels"`
+	LevelBands  []LevelBand    `json:"levelBands"` // TTI interval of each level, from the admin LOS table
 	SlotMinutes int            `json:"slotMinutes"`
 	Slots       []SlotLOSStats `json:"slots"`    // always len 48, index == slot
 	PeakSlot    int            `json:"peakSlot"` // -1 when no data at all in range
@@ -213,6 +182,10 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 	if firstLat == nil && description == "" {
 		return nil, fmt.Errorf("description (or lat+lng) is required")
 	}
+	levels = normalizeLevels(levels) // canonical labels of the admin-configured LOS table
+	if len(levels) == 0 {
+		return nil, fmt.Errorf("levels: no valid LOS level (see Admin Config → mức LOS)")
+	}
 	wantLevel := map[string]bool{}
 	for _, l := range levels {
 		wantLevel[l] = true
@@ -221,7 +194,7 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 	report := &RoadHourlyReport{
 		RegionName: region, Description: description,
 		From: from.UTC().Format(time.RFC3339), To: to.UTC().Format(time.RFC3339),
-		Levels: levels, SlotMinutes: hourlyStatsSlotMin, Slots: make([]SlotLOSStats, hourlyStatsSlots), PeakSlot: -1,
+		Levels: levels, LevelBands: levelBands(levels), SlotMinutes: hourlyStatsSlotMin, Slots: make([]SlotLOSStats, hourlyStatsSlots), PeakSlot: -1,
 		Total: SlotLOSStats{Slot: -1, Label: "Toàn khoảng"},
 	}
 	for i := range report.Slots {
@@ -234,7 +207,7 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 	}
 
 	q := `
-		SELECT fsc.scanned_at, fs.tti_fused, fs.los_label
+		SELECT fsc.scanned_at, fs.tti_fused
 		FROM flow_segments fs
 		JOIN flow_scans fsc ON fsc.id = fs.scan_id
 		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
@@ -253,9 +226,9 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 	defer rows.Close()
 
 	for rows.Next() {
-		var scannedAtStr, losLabel string
+		var scannedAtStr string
 		var ttiFused float64
-		if err := rows.Scan(&scannedAtStr, &ttiFused, &losLabel); err != nil {
+		if err := rows.Scan(&scannedAtStr, &ttiFused); err != nil {
 			return nil, fmt.Errorf("scan hourly row: %w", err)
 		}
 		scannedAt, err := time.Parse(time.RFC3339, scannedAtStr)
@@ -274,7 +247,7 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 		if ttiFused > report.Total.MaxTTI {
 			report.Total.MaxTTI = ttiFused
 		}
-		if wantLevel[losLabel] {
+		if ttiInLevels(ttiFused, wantLevel) {
 			hs.WorstCount++
 			report.Total.WorstCount++
 		}

@@ -170,12 +170,9 @@ type HotspotSuggestion struct {
 // Config.ClusterRadius/PersistRadius elsewhere in this package.
 const defaultDedupRadiusM = 400.0
 
-// defaultHotspotMinTTI is LOS D's own TTI boundary in
-// internal/trafficmetrics's defaultLOSLevels — "cần chủ động triển khai
-// biện pháp phòng ngừa ùn tắc" per the official LOS A-F standard, the
-// threshold past which sustained congestion is worth tracking rather than
-// just alerting on.
-const defaultHotspotMinTTI = 1.96
+// defaultHotspotMinTTI() (los_config.go) is the default minimum TTI: the
+// boundary of the admin-configured LOS level "D" — read from the admin LOS
+// table, not a constant.
 
 // defaultGridRadiusM is hotspotGroupKey's own grid-cell size for an
 // unnamed road (no description to group by instead) when the caller
@@ -279,7 +276,7 @@ func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCo
 		return nil, err
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	if minScans <= 0 {
 		minScans = 3
@@ -972,7 +969,7 @@ func hotspotTimelineCore(region, key string, from, to time.Time, minTTI, gridRad
 		return nil, err
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	if gridRadiusM <= 0 {
 		gridRadiusM = defaultGridRadiusM

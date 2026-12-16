@@ -159,7 +159,7 @@ func computeGisRoutingStats(layerID string, from, to time.Time, minTTI float64) 
 		return nil, err
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	layer, ok := gis.GetLayer(layerID)
 	if !ok {
@@ -296,7 +296,7 @@ func computeGisRoutingTimeline(layerID, featureID, routeID string, legIndex int,
 		return nil, fmt.Errorf("gis feature not found in layer: %s", featureID)
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	if legIndex >= 0 && routeID == "" {
 		return nil, fmt.Errorf("routeId is required with legIndex")

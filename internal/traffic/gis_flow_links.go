@@ -215,7 +215,7 @@ func computeGisFlowLinks(layerID string, from, to time.Time, minTTI float64) (*G
 		return nil, fmt.Errorf("gis layer not found: %s", layerID)
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	report := &GisFlowLinksReport{LayerID: layerID, LayerName: layer.Name, Links: []GisFlowLink{}}
 	if flowCaptureDB == nil {
