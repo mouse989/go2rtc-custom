@@ -219,7 +219,24 @@
             <option value="300">300 m</option>
             <option value="500">500 m</option>
           </select>
+          <label>Số lượng hiển thị tối đa</label>
+          <select id="tkOutsideLimit" onchange="loadThongKeOutside()" title="Danh sách đã xếp theo tỷ lệ ùn; chọn 'Tất cả' để liệt kê hết mọi nhóm khớp">
+            <option value="50">50</option><option value="100" selected>100</option><option value="200">200</option>
+            <option value="500">500</option><option value="1000">1000</option><option value="2000">2000</option>
+            <option value="all">Tất cả (liệt kê hết)</option>
+          </select>
+          <label>Số lượt quét tối thiểu</label>
+          <input type="number" id="tkOutsideMinScans" min="1" step="1" value="3" style="width:60px" onchange="loadThongKeOutside()"
+            title="Nhóm phải có ít nhất bấy nhiêu lượt quét trong khoảng ngày mới được liệt kê (mặc định 3). Đặt 1 để thấy cả đoạn chỉ quét được 1 lần.">
+          <label>Số lần ùn tối thiểu</label>
+          <input type="number" id="tkOutsideMinOcc" min="1" step="1" value="1" style="width:60px" onchange="loadThongKeOutside()"
+            title="Nhóm phải đạt mức ùn tối thiểu (ô ở trên) ít nhất bấy nhiêu lần (mặc định 1).">
           <label><input type="checkbox" id="tkDrawOutside" onchange="tkDrawOutsideChange()"> Vẽ các điểm ngoài này lên bản đồ</label>
+          <select id="tkOutsideDrawMode" onchange="loadThongKeOutside()" title="Đại diện: mỗi nhóm vẽ 1 đường (đoạn gần nhất). Từng đoạn: vẽ mọi đoạn đường thành viên của nhóm, mỗi đoạn tô theo mức LOS của chính nó.">
+            <option value="rep" selected>Vẽ đại diện mỗi nhóm</option>
+            <option value="sections">Vẽ từng đoạn</option>
+          </select>
+          <span id="tkOutsideDrawInfo" style="font-size:.76rem;color:var(--text-muted)"></span>
         </span>
       </div>
       <p class="tk-hint" id="tkOutsideHint" style="display:none;margin:.3rem 0 0">
@@ -1693,11 +1710,19 @@ async function loadThongKeOutside() {
       to: range.to.toISOString(),
       minTti: document.getElementById('tkMinTti').value,
       gridRadiusM: document.getElementById('tkOutsideGridRadius').value,
+      limit: document.getElementById('tkOutsideLimit').value,
+      minScans: String(Math.max(1, parseInt(document.getElementById('tkOutsideMinScans').value, 10) || 3)),
+      minOccurrences: String(Math.max(1, parseInt(document.getElementById('tkOutsideMinOcc').value, 10) || 1)),
     });
+    if (tkOutsideSectionsMode()) qs.set('segments', '1');
     const report = await apiFetch('/api/thong-ke/gis-outside-hotspots?' + qs.toString()) || {};
     _tkOutsideHotspots = report.hotspots || [];
+    _tkOutsideTotal = report.totalMatched || _tkOutsideHotspots.length;
     _tkOutsideGridRadiusLoaded = qs.get('gridRadiusM');
-    statusEl.textContent = `✓ ${_tkOutsideHotspots.length.toLocaleString('vi-VN')} nhóm điểm ngoài danh sách GIS`;
+    // Ghi rõ đang liệt kê bao nhiêu nhóm trên tổng số nhóm khớp bộ lọc.
+    statusEl.textContent = _tkOutsideTotal > _tkOutsideHotspots.length
+      ? `✓ Đang hiển thị ${_tkOutsideHotspots.length.toLocaleString('vi-VN')} / ${_tkOutsideTotal.toLocaleString('vi-VN')} nhóm điểm ngoài danh sách GIS — tăng "Số lượng hiển thị tối đa" hoặc chọn "Tất cả" để xem thêm`
+      : `✓ ${_tkOutsideHotspots.length.toLocaleString('vi-VN')} nhóm điểm ngoài danh sách GIS (đã liệt kê hết)`;
     renderTkOutsideTable();
     renderTkOutsideLayer();
   } catch (e) {
@@ -1752,13 +1777,46 @@ function tkOutsideLineCoords(h) {
   return [[h.firstLng, h.firstLat], [h.lastLng, h.lastLat]];
 }
 
+let _tkOutsideTotal = 0; // tổng số nhóm khớp bộ lọc (server: totalMatched)
+
+function tkOutsideSectionsMode() {
+  return document.getElementById('tkOutsideDrawMode').value === 'sections';
+}
+
 function renderTkOutsideLayer() {
+  const info = document.getElementById('tkOutsideDrawInfo');
+  const features = [];
+  let drawnGroups = 0;
+  if (tkOutsideSectionsMode()) {
+    // Từng đoạn: mọi đoạn thành viên (đã từng ùn) của mỗi nhóm, tô theo LOS của chính đoạn đó.
+    _tkOutsideHotspots.forEach(h => {
+      const secs = h.sections || [];
+      if (!secs.length) { // nhóm không có đoạn chi tiết → vẽ đại diện
+        features.push({ type: 'Feature', properties: { key: h.key, color: tkLosColor(h.losLabel) },
+          geometry: { type: 'LineString', coordinates: tkOutsideLineCoords(h) } });
+      } else {
+        secs.forEach(sc => {
+          const coords = sc.geometry && sc.geometry.length >= 2 ? sc.geometry.map(([lat, lng]) => [lng, lat]) : [[sc.firstLng, sc.firstLat], [sc.lastLng, sc.lastLat]];
+          features.push({ type: 'Feature', properties: { key: h.key, color: tkLosColor(sc.losLabel) },
+            geometry: { type: 'LineString', coordinates: coords } });
+        });
+      }
+      drawnGroups++;
+    });
+    info.textContent = _tkOutsideHotspots.length
+      ? `Đang vẽ ${features.length.toLocaleString('vi-VN')} đoạn của ${drawnGroups.toLocaleString('vi-VN')} / ${_tkOutsideTotal.toLocaleString('vi-VN')} nhóm`
+      : '';
+  } else {
+    _tkOutsideHotspots.forEach(h => {
+      features.push({ type: 'Feature', properties: { key: h.key, color: tkLosColor(h.losLabel) },
+        geometry: { type: 'LineString', coordinates: tkOutsideLineCoords(h) } });
+    });
+    // Vẽ đại diện: mỗi nhóm chỉ 1 đường — ghi rõ số nhóm đang vẽ trên tổng số nhóm.
+    info.textContent = _tkOutsideHotspots.length
+      ? `Đang vẽ đại diện ${_tkOutsideHotspots.length.toLocaleString('vi-VN')} / ${_tkOutsideTotal.toLocaleString('vi-VN')} nhóm (mỗi nhóm 1 đường, gồm cả nhiều đoạn gộp lại)`
+      : '';
+  }
   if (!_tkMapLoaded) return;
-  const features = _tkOutsideHotspots.map(h => ({
-    type: 'Feature',
-    properties: { key: h.key, color: tkLosColor(h.losLabel) },
-    geometry: { type: 'LineString', coordinates: tkOutsideLineCoords(h) },
-  }));
   _tkMap.getSource('tk-outside').setData({ type: 'FeatureCollection', features });
 }
 

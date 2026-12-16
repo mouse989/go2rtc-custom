@@ -147,6 +147,11 @@ type HotspotSuggestion struct {
 	// the straight FirstLat/Lng-LastLat/Lng line in that case, same as
 	// before this field existed.
 	Geometry [][2]float64 `json:"geometry,omitempty"`
+	// Sections: only with hotspotOpts.withSections — the group's member road
+	// sections that reached the minimum TTI at least once, each with its own
+	// real geometry and its own LOS, so a map can draw every section instead
+	// of the single representative Geometry above.
+	Sections []HotspotSection `json:"sections,omitempty"`
 	// WorstTTILowSpeedWarning flags that the scan which produced WorstTTI
 	// had its own speed_mps at or below trafficmetrics.MinSpeedMps — "TTi
 	// cao nhất hiện nay đang khá lớn ... kiểm tra xem đây là số cộng dồn
@@ -194,7 +199,9 @@ const defaultGridRadiusM = 100.0
 // default regardless of how explicitly it asked.
 const (
 	defaultHotspotLimit = 50
-	maxHotspotLimit     = 2000
+	// hotspotLimitAll (an explicit "Tất cả" choice, API limit=all) lifts the cap: every matching group is listed.
+	hotspotLimitAll = -1
+	maxHotspotLimit = 2000
 )
 
 type hotspotAgg struct {
@@ -208,6 +215,33 @@ type hotspotAgg struct {
 	firstLat, firstLng, lastLat, lastLng float64
 	latestScannedAt, lastCongestedAt     time.Time
 	scanID                               int64 // flow_scans.id the representative (latest) row came from — see enrichHotspotGeometry
+	// sections tracks each member road section (region+name+first point)
+	// folded into this group; only filled when hotspotOpts.withSections.
+	sections map[string]*sectionAgg
+}
+
+// sectionAgg is one road section's own totals inside a hotspot group.
+type sectionAgg struct {
+	description                          string
+	firstLat, firstLng, lastLat, lastLng float64
+	scanCount, congestedCount            int
+	ttiSum                               float64
+	latestAt                             time.Time
+	scanID                               int64 // latest scan holding this section (its geometry source)
+}
+
+// HotspotSection is one road section inside a merged hotspot group.
+type HotspotSection struct {
+	Description    string       `json:"description"`
+	FirstLat       float64      `json:"firstLat"`
+	FirstLng       float64      `json:"firstLng"`
+	LastLat        float64      `json:"lastLat"`
+	LastLng        float64      `json:"lastLng"`
+	ScanCount      int          `json:"scanCount"`
+	CongestedCount int          `json:"congestedCount"`
+	AvgTTI         float64      `json:"avgTti"`
+	LOSLabel       string       `json:"losLabel"`
+	Geometry       [][2]float64 `json:"geometry,omitempty"` // [lat,lng]; empty → draw first→last line
 }
 
 // computeHotspots is tti_suggest_api.go's handleTtiSuggestHotspots's own
@@ -272,6 +306,29 @@ func computeHotspots(from, to time.Time, minTTI float64, minScans, minCongestedC
 // GIS" candidate — "phía dưới danh sách các điểm GIS ... sẽ là các danh
 // sách các điểm gộp CHƯA nằm trong danh sách [GIS] đã có".
 func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCongestedCount int, gridRadiusM float64, limit int, wardIDs []string, exclude func(lat, lng float64) bool) (*HotspotReport, error) {
+	return computeHotspotsOpts(hotspotOpts{from: from, to: to, minTTI: minTTI, minScans: minScans, minCongestedCount: minCongestedCount,
+		gridRadiusM: gridRadiusM, limit: limit, wardIDs: wardIDs, exclude: exclude})
+}
+
+// hotspotOpts is computeHotspotsOpts' full parameter set.
+type hotspotOpts struct {
+	from, to          time.Time
+	minTTI            float64
+	minScans          int
+	minCongestedCount int
+	gridRadiusM       float64
+	limit             int // <= 0 default, hotspotLimitAll = no cap, else clamped to maxHotspotLimit
+	wardIDs           []string
+	exclude           func(lat, lng float64) bool
+	// withSections also returns, per group, every member road section that
+	// reached minTTI at least once, each with its own real geometry — for
+	// drawing the group's actual sections instead of one representative line.
+	withSections bool
+}
+
+func computeHotspotsOpts(o hotspotOpts) (*HotspotReport, error) {
+	from, to, minTTI, minScans, minCongestedCount := o.from, o.to, o.minTTI, o.minScans, o.minCongestedCount
+	gridRadiusM, limit, wardIDs, exclude := o.gridRadiusM, o.limit, o.wardIDs, o.exclude
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
 	}
@@ -287,7 +344,9 @@ func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCo
 	if gridRadiusM <= 0 {
 		gridRadiusM = defaultGridRadiusM
 	}
-	if limit <= 0 {
+	if limit == hotspotLimitAll {
+		limit = math.MaxInt32
+	} else if limit <= 0 {
 		limit = defaultHotspotLimit
 	} else if limit > maxHotspotLimit {
 		limit = maxHotspotLimit
@@ -351,6 +410,26 @@ func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCo
 		g.scanCount++
 		g.jfSum += jamFactor
 		g.ttiSum += ttiFused
+		if o.withSections {
+			if g.sections == nil {
+				g.sections = map[string]*sectionAgg{}
+			}
+			sk := roadGeomKey(regionName, description, firstLat, firstLng)
+			sa := g.sections[sk]
+			if sa == nil {
+				sa = &sectionAgg{description: description}
+				g.sections[sk] = sa
+			}
+			sa.scanCount++
+			sa.ttiSum += ttiFused
+			if ttiFused >= minTTI {
+				sa.congestedCount++
+			}
+			if sa.latestAt.IsZero() || scannedAt.After(sa.latestAt) {
+				sa.latestAt, sa.scanID = scannedAt, scanID
+				sa.firstLat, sa.firstLng, sa.lastLat, sa.lastLng = firstLat, firstLng, lastLat, lastLng
+			}
+		}
 		if ttiFused >= minTTI {
 			g.congestedCount++
 			if scannedAt.After(g.lastCongestedAt) {
@@ -386,6 +465,7 @@ func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCo
 
 	out := make([]HotspotSuggestion, 0, len(groups))
 	scanIDByKey := make(map[string]int64, len(groups))
+	sectionsByKey := map[string]map[string]*sectionAgg{}
 	for key, g := range groups {
 		if g.scanCount < minScans {
 			continue
@@ -423,6 +503,9 @@ func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCo
 			WorstTTILowSpeedWarning: g.worstTTISpeedMps <= trafficmetrics.MinSpeedMps,
 		})
 		scanIDByKey[key] = g.scanID
+		if o.withSections {
+			sectionsByKey[key] = g.sections
+		}
 	}
 
 	sort.Slice(out, func(i, j int) bool {
@@ -440,6 +523,9 @@ func computeHotspotsFiltered(from, to time.Time, minTTI float64, minScans, minCo
 	// raising "Số lượng hiển thị tối đa" is the only thing that scales
 	// this cost up.
 	enrichHotspotGeometry(out, scanIDByKey)
+	if o.withSections {
+		attachHotspotSections(out, sectionsByKey)
+	}
 	report.Hotspots = out
 	return report, nil
 }
@@ -750,6 +836,14 @@ func mergeNearbyGroups(groups map[string]*hotspotAgg, gridRadiusM float64) {
 				src := groups[fineKey]
 				if src.description != "" {
 					names[src.description] = true
+				}
+				if len(src.sections) > 0 {
+					if dst.sections == nil {
+						dst.sections = map[string]*sectionAgg{}
+					}
+					for k, v := range src.sections {
+						dst.sections[k] = v
+					}
 				}
 				dst.scanCount += src.scanCount
 				dst.congestedCount += src.congestedCount

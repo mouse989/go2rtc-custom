@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -877,5 +878,105 @@ func TestParseLatLng(t *testing.T) {
 	}
 	if _, _, ok := parseLatLng("not-a-point"); ok {
 		t.Errorf("parseLatLng(\"not-a-point\") ok = true, want false")
+	}
+}
+
+// limit "all" (hotspotLimitAll) lifts the cap: every matching group is
+// returned, even above maxHotspotLimit.
+func TestComputeHotspotsLimitAllListsEverything(t *testing.T) {
+	if testing.Short() {
+		t.Skip("seeds >2000 roads")
+	}
+	resetFlowCaptureDB(t)
+	ensureTravelTimeInit(t)
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	roadCount := maxHotspotLimit + 30
+	for r := 0; r < roadCount; r++ {
+		name := fmt.Sprintf("Đường All %04d", r)
+		for i := 0; i < 3; i++ {
+			seedFlowScan(t, "Quận 1", name, base.Add(time.Duration(i)*5*time.Minute),
+				2.0, 8.0, 8.5, 10.0+float64(r)*0.01, 106.0, 10.01+float64(r)*0.01, 106.01)
+		}
+	}
+	capped, err := computeHotspots(base.Add(-time.Hour), base.Add(time.Hour), 0, 0, 0, 0, maxHotspotLimit+500, nil)
+	if err != nil || len(capped.Hotspots) != maxHotspotLimit {
+		t.Fatalf("numeric limit above max: err=%v len=%d, want %d", err, len(capped.Hotspots), maxHotspotLimit)
+	}
+	all, err := computeHotspots(base.Add(-time.Hour), base.Add(time.Hour), 0, 0, 0, 0, hotspotLimitAll, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(all.Hotspots) != roadCount || all.TotalMatched != roadCount {
+		t.Errorf("limit=all: len=%d total=%d, want %d", len(all.Hotspots), all.TotalMatched, roadCount)
+	}
+	if parseHotspotLimit("ALL") != hotspotLimitAll || parseHotspotLimit("50") != 50 || parseHotspotLimit("x") != 0 {
+		t.Error("parseHotspotLimit wrong")
+	}
+}
+
+// "vẽ từng đoạn": a merged group lists each of its congested member sections
+// with its own real geometry — here one street name used by two physically
+// different sections.
+func TestHotspotSectionsListEachMemberSectionWithGeometry(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureTravelTimeInit(t)
+	roadGeomMu.Lock()
+	roadGeomCache = map[string][][2]float64{}
+	roadGeomMu.Unlock()
+
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	rec := func(at time.Time, shiftLat string) {
+		raw := strings.ReplaceAll(realSampleJSON, "Duong Nguyen Thi Thap", "Duong Hai Doan")
+		if shiftLat != "" {
+			raw = strings.ReplaceAll(raw, "10.73097", shiftLat)
+		}
+		results, _, err := parseFlowResults([]byte(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := recordFlowScan("Quận 1", at, "", 0, []byte(raw), results); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 3; i++ {
+		rec(base.Add(time.Duration(i)*5*time.Minute), "")
+		rec(base.Add(time.Duration(i)*5*time.Minute+time.Minute), "10.55555")
+	}
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+
+	plain, err := computeHotspotsOpts(hotspotOpts{from: from, to: to})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range plain.Hotspots {
+		if len(h.Sections) != 0 {
+			t.Fatalf("sections must be omitted unless requested: %+v", h)
+		}
+	}
+	rep, err := computeHotspotsOpts(hotspotOpts{from: from, to: to, withSections: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var grp *HotspotSuggestion
+	for i := range rep.Hotspots {
+		if rep.Hotspots[i].Key == "Quận 1|Duong Hai Doan" {
+			grp = &rep.Hotspots[i]
+		}
+	}
+	if grp == nil {
+		t.Fatalf("group Duong Hai Doan missing: %+v", rep.Hotspots)
+	}
+	if len(grp.Sections) != 2 {
+		t.Fatalf("want 2 member sections, got %d: %+v", len(grp.Sections), grp.Sections)
+	}
+	lat := map[float64]bool{}
+	for _, s := range grp.Sections {
+		lat[round2(s.FirstLat*100)/100] = true
+		if len(s.Geometry) < 2 || s.CongestedCount < 1 || s.LOSLabel == "" || s.ScanCount != 3 {
+			t.Errorf("section not fully populated: %+v", s)
+		}
+	}
+	if len(lat) != 2 {
+		t.Errorf("the 2 sections must be at different places, first lats = %v", lat)
 	}
 }

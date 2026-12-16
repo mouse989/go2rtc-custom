@@ -341,7 +341,7 @@ func TestComputeGisOutsideHotspotsExcludesMatchedScansAndFindsTheRest(t *testing
 			2.0, 8.0, 8.5, 10.90, 106.90, 10.901, 106.901)
 	}
 
-	report, err := computeGisOutsideHotspots(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0, 0, 0, 0, 0)
+	report, err := computeGisOutsideHotspots(layer.ID, base.Add(-time.Hour), base.Add(time.Hour), 0, 0, 0, 0, 0, false)
 	if err != nil {
 		t.Fatalf("computeGisOutsideHotspots: %v", err)
 	}
@@ -374,7 +374,7 @@ func TestComputeGisOutsideHotspotsRejectsUnknownLayer(t *testing.T) {
 	ensureTravelTimeInit(t)
 
 	base := time.Now()
-	if _, err := computeGisOutsideHotspots("no-such-layer", base.Add(-time.Hour), base, 0, 0, 0, 0, 0); err == nil {
+	if _, err := computeGisOutsideHotspots("no-such-layer", base.Add(-time.Hour), base, 0, 0, 0, 0, 0, false); err == nil {
 		t.Error("expected an error for an unknown layer id, got nil")
 	}
 }
@@ -488,7 +488,7 @@ func TestComputeGisOutsideTimelineChartsOnlyOutsideRows(t *testing.T) {
 	}
 
 	from, to := base.Add(-time.Hour), base.Add(24*time.Hour)
-	rep, err := computeGisOutsideHotspots(layer.ID, from, to, 0, 0, 0, 0, 0)
+	rep, err := computeGisOutsideHotspots(layer.ID, from, to, 0, 0, 0, 0, 0, false)
 	if err != nil || len(rep.Hotspots) != 1 {
 		t.Fatalf("outside hotspots = %+v, err %v; want exactly 1", rep, err)
 	}

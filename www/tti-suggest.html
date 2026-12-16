@@ -184,7 +184,8 @@
           <option value="200">200</option>
           <option value="500">500</option>
           <option value="1000">1000</option>
-          <option value="2000">2000 (tối đa)</option>
+          <option value="2000">2000</option>
+          <option value="all">Tất cả (liệt kê hết)</option>
         </select>
         <label><input type="checkbox" id="ttsHideCovered" checked onchange="ttsHideCoveredChange()"> Chỉ hiện khu vực chưa theo dõi</label>
         <button class="btn btn-secondary" id="ttsRefreshBtn" onclick="loadHotspots()">↻ Làm mới</button>
@@ -506,7 +507,7 @@ async function loadHotspots() {
     const total = report.totalMatched || 0;
     statusEl.textContent = total > _ttsHotspots.length
       ? `✓ Đang hiển thị ${_ttsHotspots.length} / ${total.toLocaleString('vi-VN')} điểm nóng phù hợp — tăng "Số lượng hiển thị tối đa" ở trên để xem thêm`
-      : `✓ ${_ttsHotspots.length} điểm nóng`;
+      : `✓ ${_ttsHotspots.length.toLocaleString('vi-VN')} điểm nóng${document.getElementById('ttsLimit').value === 'all' ? ' (liệt kê hết)' : ''}`;
     renderTtsDataQuality(report.dataQuality);
     renderTtsTable();
     renderTtsHotspotLayer();

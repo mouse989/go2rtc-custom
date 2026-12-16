@@ -205,7 +205,7 @@ func computeGisStats(layerID string, from, to time.Time, minTTI float64) (*GisSt
 // Deliberately NOT restricted to wardIDs — the admin boundary filter is
 // www/tti-suggest.html's own concept; this page filters by GIS layer
 // instead, so wardIDs is always passed as nil here.
-func computeGisOutsideHotspots(layerID string, from, to time.Time, minTTI float64, minScans, minCongestedCount int, gridRadiusM float64, limit int) (*HotspotReport, error) {
+func computeGisOutsideHotspots(layerID string, from, to time.Time, minTTI float64, minScans, minCongestedCount int, gridRadiusM float64, limit int, withSections bool) (*HotspotReport, error) {
 	if _, ok := gis.GetLayer(layerID); !ok {
 		return nil, fmt.Errorf("gis layer not found: %s", layerID)
 	}
@@ -213,7 +213,8 @@ func computeGisOutsideHotspots(layerID string, from, to time.Time, minTTI float6
 		_, _, matched := gis.MatchFeatureInLayer(layerID, lat, lng)
 		return matched
 	}
-	return computeHotspotsFiltered(from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit, nil, exclude)
+	return computeHotspotsOpts(hotspotOpts{from: from, to: to, minTTI: minTTI, minScans: minScans, minCongestedCount: minCongestedCount,
+		gridRadiusM: gridRadiusM, limit: limit, exclude: exclude, withSections: withSections})
 }
 
 // computeGisOutsideTimeline backs the Thống kê charts for one group of the
