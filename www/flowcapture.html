@@ -205,7 +205,7 @@
     <div class="fc-section">
       <h3><span>📊 Thống kê giờ ùn tắc theo tuyến đường</span></h3>
       <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 .8rem">
-        Chọn khoảng ngày (tối đa 62 ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu) rồi chọn 1 tuyến đường để xem
+        Chọn khoảng ngày (tối đa 62 ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu) và <b>mức ùn</b> (D/E/F) — danh sách tuyến chỉ gồm các đoạn đã từng đạt mức đã tích (ví dụ chỉ tích F, hoặc E+F) — rồi chọn 1 tuyến đường để xem
         khung 30 phút nào trong ngày tuyến đó hay đạt mức ùn đã chọn nhất. Mỗi đoạn đường được phân biệt theo
         <b>vùng + tên + điểm đầu</b> (cùng tên nhưng ở vị trí khác là các đoạn riêng; đoạn không tên ghi “(không tên)”).
       </p>
@@ -218,10 +218,10 @@
           <select id="fcHsRoad" style="min-width:320px;max-width:560px" onchange="fcHsOnSelectChange()"><option value="">— Chọn khoảng ngày rồi tải danh sách —</option></select>
         </label>
         <span style="display:inline-flex;align-items:center;gap:.6rem">
-          Mức ùn tính:
-          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelD" checked> D</label>
-          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelE" checked> E</label>
-          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelF" checked> F</label>
+          <span title="Lọc danh sách tuyến: chỉ tải các đoạn đã từng đạt mức ùn được tích trong khoảng ngày; đồng thời là mức dùng để tính tỷ lệ khi Phân tích">Mức ùn (lọc tuyến + tính tỷ lệ):</span>
+          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelD" checked onchange="fcHsLevelsChanged()"> D</label>
+          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelE" checked onchange="fcHsLevelsChanged()"> E</label>
+          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelF" checked onchange="fcHsLevelsChanged()"> F</label>
         </span>
         <button id="btnFcHsAnalyze" onclick="loadFcHourlyStats()">Phân tích</button>
       </div>
@@ -827,22 +827,43 @@ function fcHsRangeOrNull() {
 // chosen range (GET /api/flowcapture/roads), never the full per-scan
 // detail, so picking a huge range here stays cheap; the server still caps
 // it at 62 days either way (validateHistoryRange, flow_capture_history.go).
+// Mức ùn đang tích (D/E/F). Dùng cho CẢ lọc danh sách tuyến lẫn tính tỷ lệ.
+function fcHsSelectedLevels() {
+  const levels = [];
+  ['D', 'E', 'F'].forEach(l => { if (document.getElementById('fcHsLevel' + l).checked) levels.push(l); });
+  return levels;
+}
+let _fcHsListLevels = null; // mức đã dùng để lọc danh sách tuyến hiện tại
+function fcHsLevelsChanged() {
+  if (_fcHsListLevels === null) return;
+  const cur = fcHsSelectedLevels().join(',');
+  if (cur !== _fcHsListLevels.join(',')) {
+    document.getElementById('fcHsStatus').textContent =
+      '⚠ Mức ùn đã đổi — bấm "Tải danh sách tuyến" để lọc lại danh sách (danh sách hiện tại lọc theo: ' +
+      (_fcHsListLevels.length ? _fcHsListLevels.join(',') : 'tất cả') + ')';
+  }
+}
+
 async function loadFcHsRoads() {
   const range = fcHsRangeOrNull();
   if (!range) return;
   const statusEl = document.getElementById('fcHsStatus');
   statusEl.textContent = 'Đang tải danh sách tuyến...';
   try {
+    const levels = fcHsSelectedLevels();
     const qs = new URLSearchParams({ from: range.from.toISOString(), to: range.to.toISOString() });
+    if (levels.length) qs.set('levels', levels.join(','));
+    _fcHsListLevels = levels;
     _fcHsRoads = await apiFetch('/api/flowcapture/roads?' + qs.toString()) || [];
     const sel = document.getElementById('fcHsRoad');
     if (!_fcHsRoads.length) {
-      sel.innerHTML = '<option value="">(không có tuyến nào trong khoảng này)</option>';
-      statusEl.textContent = 'Không có dữ liệu tuyến đường nào trong khoảng đã chọn';
+      sel.innerHTML = '<option value="">(không có tuyến nào)</option>';
+      statusEl.textContent = levels.length ? `Không có tuyến nào đạt mức ${levels.join(',')} trong khoảng đã chọn` : 'Không có dữ liệu tuyến đường nào trong khoảng đã chọn';
+      document.getElementById('fcHsMapBox').style.display = 'none';
       return;
     }
     sel.innerHTML = _fcHsRoads.map((r, i) => `<option value="${i}">${escHtml(fcHsRoadLabel(r))}</option>`).join('');
-    statusEl.textContent = `✓ ${_fcHsRoads.length} tuyến đường`;
+    statusEl.textContent = `✓ ${_fcHsRoads.length} tuyến đường` + (levels.length ? ` đã từng đạt mức ${levels.join(',')}` : ' (không lọc theo mức ùn)');
     _fcHsSelIdx = -1;
     fcHsShowMap(range);
   } catch (e) {
@@ -857,10 +878,7 @@ async function loadFcHourlyStats() {
   fcHsSelectRoad(Number(idx), false); // đồng bộ tô sáng trên bản đồ
   const range = fcHsRangeOrNull();
   if (!range) return;
-  const levels = [];
-  if (document.getElementById('fcHsLevelD').checked) levels.push('D');
-  if (document.getElementById('fcHsLevelE').checked) levels.push('E');
-  if (document.getElementById('fcHsLevelF').checked) levels.push('F');
+  const levels = fcHsSelectedLevels();
   if (!levels.length) { toast('Chọn ít nhất 1 mức LOS', 'error'); return; }
 
   const statusEl = document.getElementById('fcHsStatus');
@@ -946,7 +964,8 @@ function fcHsRoadKey(region, description, lat, lng) {
 const fcHsKeyOfRoad = r => fcHsRoadKey(r.regionName, r.description, r.firstLat, r.firstLng);
 function fcHsRoadLabel(r) {
   const name = r.description || '(không tên)';
-  return `${r.regionName} — ${name} · ${r.lengthM || 0} m · (${Number(r.firstLat).toFixed(5)}, ${Number(r.firstLng).toFixed(5)})`;
+  const hits = (_fcHsListLevels && _fcHsListLevels.length && r.scanCount) ? ` · ùn ${r.levelCount}/${r.scanCount} lượt` : '';
+  return `${r.regionName} — ${name} · ${r.lengthM || 0} m · (${Number(r.firstLat).toFixed(5)}, ${Number(r.firstLng).toFixed(5)})${hits}`;
 }
 
 function fcHsExtendBounds(b, lng, lat) {
@@ -1179,6 +1198,7 @@ async function fcHsShowMap(range) {
       fcHsInitMap(apiKey);
     }
     const qs = new URLSearchParams({ from: range.from.toISOString(), to: range.to.toISOString() });
+    if (_fcHsListLevels && _fcHsListLevels.length) qs.set('levels', _fcHsListLevels.join(','));
     // Hình học của TẤT CẢ tuyến trong khoảng ngày. Server parse từng lần quét
     // nên có thể trả Partial — gọi lại (phần đã xong được cache) tới khi đủ.
     const fetchGeoms = async () => {

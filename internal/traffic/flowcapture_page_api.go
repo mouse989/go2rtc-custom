@@ -316,8 +316,18 @@ func handleFlowCapturePageAt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, buildFlowLatestResponse(scans))
 }
 
-// handleFlowCapturePageRoads  GET /api/flowcapture/roads?from=RFC3339&to=RFC3339
-// Distinct named roads seen in [from, to] — www/flowcapture.html's road
+// parseLevelsParam reads the optional ?levels=D,E,F filter (empty = none).
+func parseLevelsParam(r *http.Request) []string {
+	v := r.URL.Query().Get("levels")
+	if v == "" {
+		return nil
+	}
+	return normalizeLevels(strings.Split(v, ","))
+}
+
+// handleFlowCapturePageRoads  GET /api/flowcapture/roads?from=RFC3339&to=RFC3339[&levels=E,F]
+// Distinct road sections seen in [from, to] — optionally only those that
+// reached one of ?levels= (LOS letters) — www/flowcapture.html's road
 // picker for the hourly-stats tool below. from/to are mandatory and
 // capped at maxFlowHistoryRangeDays apart (validateHistoryRange,
 // flow_capture_history.go) so this can never scan the whole, ever-growing
@@ -335,7 +345,7 @@ func handleFlowCapturePageRoads(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	roads, err := listFlowRoads(from, to)
+	roads, err := listFlowRoads(from, to, parseLevelsParam(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -360,7 +370,7 @@ func handleFlowCapturePageRoadGeometries(w http.ResponseWriter, r *http.Request)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	res, err := listFlowRoadGeometries(from, to)
+	res, err := listFlowRoadGeometries(from, to, parseLevelsParam(r))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

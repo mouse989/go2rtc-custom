@@ -67,13 +67,24 @@ func joinResultPoints(fr flowResult) [][2]float64 {
 	return pts
 }
 
-func listFlowRoadGeometries(from, to time.Time) (*FlowRoadGeometries, error) {
+func listFlowRoadGeometries(from, to time.Time, levels []string) (*FlowRoadGeometries, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
 	}
 	out := &FlowRoadGeometries{Roads: []FlowRoadGeometry{}}
 	if flowCaptureDB == nil {
 		return out, nil
+	}
+	// Same level filter as listFlowRoads so the map shows exactly the roads
+	// the picker lists.
+	levels = normalizeLevels(levels)
+	hit, hitArgs := levelHitExpr(levels)
+	having := ""
+	var args []any
+	args = append(args, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	if len(levels) > 0 {
+		having = "HAVING SUM(CASE WHEN " + hit + " THEN 1 ELSE 0 END) > 0"
+		args = append(args, hitArgs...)
 	}
 	rows, err := flowCaptureDB.Query(`
 		SELECT fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5), MAX(fsc.id)
@@ -82,7 +93,7 @@ func listFlowRoadGeometries(from, to time.Time) (*FlowRoadGeometries, error) {
 		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
 		  AND fs.first_lat IS NOT NULL AND fs.first_lng IS NOT NULL
 		GROUP BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)
-	`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		`+having, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query flow_segments: %w", err)
 	}
@@ -141,13 +152,13 @@ func listFlowRoadGeometries(from, to time.Time) (*FlowRoadGeometries, error) {
 		}
 		id := ids[0]
 		parsedScans++
-		resolved := resolveRoadsFromScan(id, needed, found)
-		if !resolved {
-			// Unreadable scan: drop its claim so we don't loop on it forever.
-			for k := range needed {
-				if scanOf[k] == id {
-					delete(needed, k)
-				}
+		resolveRoadsFromScan(id, needed, found)
+		// Whatever this scan was supposed to supply but didn't (unreadable
+		// scan, or the road is simply not in its raw_json) is missing —
+		// drop the claim so we never retry the same scan.
+		for k := range needed {
+			if scanOf[k] == id {
+				delete(needed, k)
 			}
 		}
 	}

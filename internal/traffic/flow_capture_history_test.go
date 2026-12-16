@@ -90,7 +90,7 @@ func TestListFlowRoadsIdentifiesSectionByNameAndFirstPoint(t *testing.T) {
 	// Out of the queried range.
 	seedFlowScan(t, "Quận 1", "Đường C (ngoài khoảng)", base.AddDate(0, 0, 10), 2.0, 8.0, 8.5, 10.84, 106.74, 10.85, 106.75)
 
-	roads, err := listFlowRoads(base.Add(-time.Hour), base.Add(time.Hour))
+	roads, err := listFlowRoads(base.Add(-time.Hour), base.Add(time.Hour), nil)
 	if err != nil {
 		t.Fatalf("listFlowRoads: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestListFlowRoadsIdentifiesSectionByNameAndFirstPoint(t *testing.T) {
 		t.Errorf("same-named sections must stay separate, got %d: %+v", named, roads)
 	}
 
-	if _, err := listFlowRoads(time.Time{}, base); err == nil {
+	if _, err := listFlowRoads(time.Time{}, base, nil); err == nil {
 		t.Error("expected error for zero from, got nil")
 	}
 }
@@ -282,7 +282,7 @@ func TestListFlowRoadGeometriesCoversRoadsOutsideLatestScan(t *testing.T) {
 	record("Q3", base.Add(2*time.Hour), "Đường Cũ")                  // same name, other region
 	recordAt("Q1", base.Add(30*time.Minute), "Đường Cũ", "10.55555") // same name+region, other place
 
-	res, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour))
+	res, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour), nil)
 	if err != nil {
 		t.Fatalf("listFlowRoadGeometries: %v", err)
 	}
@@ -300,11 +300,50 @@ func TestListFlowRoadGeometriesCoversRoadsOutsideLatestScan(t *testing.T) {
 	}
 	// Second call is served from cache and gives the same answer: 4 named
 	// sections + the sample's unnamed one in each of the 2 regions.
-	res2, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour))
+	res2, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour), nil)
 	if err != nil || len(res2.Roads) != 6 {
 		t.Fatalf("cached call: err=%v roads=%d", err, len(res2.Roads))
 	}
-	if _, err := listFlowRoadGeometries(time.Time{}, base); err == nil {
+	if _, err := listFlowRoadGeometries(time.Time{}, base, nil); err == nil {
 		t.Error("expected range validation error")
+	}
+}
+
+// "Mức ùn tính" filters the road list (and the map's geometries) to the
+// sections that reached one of the chosen LOS levels in the range.
+func TestListFlowRoadsFiltersByLevels(t *testing.T) {
+	resetFlowCaptureDB(t)
+	roadGeomMu.Lock()
+	roadGeomCache = map[string][][2]float64{}
+	roadGeomMu.Unlock()
+
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ { // congested 3 times
+		seedFlowScan(t, "Quận 1", "Đường Ùn", base.Add(time.Duration(i)*5*time.Minute), 1.0, 8.0, 9.5, 10.80, 106.70, 10.81, 106.71)
+	}
+	seedFlowScan(t, "Quận 1", "Đường Thoáng", base, 7.5, 8.0, 2.0, 10.90, 106.80, 10.91, 106.81)
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+
+	all, err := listFlowRoads(from, to, nil)
+	if err != nil || len(all) != 2 {
+		t.Fatalf("no filter: err=%v roads=%+v", err, all)
+	}
+	for _, r := range all {
+		if r.LevelCount != r.ScanCount {
+			t.Errorf("no filter: LevelCount %d should equal ScanCount %d", r.LevelCount, r.ScanCount)
+		}
+	}
+	got, err := listFlowRoads(from, to, []string{"d", "E", "f", "zz"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].Description != "Đường Ùn" || got[0].ScanCount != 3 || got[0].LevelCount != 3 {
+		t.Fatalf("D/E/F filter: want only Đường Ùn with 3/3, got %+v", got)
+	}
+	geo, err := listFlowRoadGeometries(from, to, []string{"D", "E", "F"})
+	// The seeded scans carry no raw geometry ("{}"), so the congested road is
+	// reported Missing — but the free-flowing one must not be considered at all.
+	if err != nil || geo.Missing != 1 || geo.Partial || len(geo.Roads) != 0 {
+		t.Fatalf("geometry filter: want Missing=1 (only Đường Ùn considered), got err=%v %+v", err, geo)
 	}
 }

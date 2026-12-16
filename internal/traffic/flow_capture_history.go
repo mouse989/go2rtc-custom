@@ -18,6 +18,7 @@ import (
 	"database/sql"
 	"fmt"
 	"math"
+	"strings"
 	"time"
 )
 
@@ -58,6 +59,39 @@ type FlowRoadOption struct {
 	LastLat     float64 `json:"lastLat"`
 	LastLng     float64 `json:"lastLng"`
 	LengthM     float64 `json:"lengthM"`
+	ScanCount   int     `json:"scanCount"`  // readings of this section in the range
+	LevelCount  int     `json:"levelCount"` // …of which reached one of the requested levels (== ScanCount when no filter)
+}
+
+// normalizeLevels upper-cases and de-duplicates a LOS level list, keeping
+// only the single letters A-F; an empty result means "no level filter".
+func normalizeLevels(levels []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	for _, l := range levels {
+		l = strings.ToUpper(strings.TrimSpace(l))
+		if len(l) == 1 && l[0] >= 'A' && l[0] <= 'F' && !seen[l] {
+			seen[l] = true
+			out = append(out, l)
+		}
+	}
+	return out
+}
+
+// levelHitExpr is the SQL boolean "this reading's los_label is one of
+// levels" and its bound args; with no levels it is a constant 1 (every
+// reading counts).
+func levelHitExpr(levels []string) (string, []any) {
+	if len(levels) == 0 {
+		return "1", nil
+	}
+	args := make([]any, len(levels))
+	ph := make([]string, len(levels))
+	for i, l := range levels {
+		args[i] = l
+		ph[i] = "?"
+	}
+	return "fs.los_label IN (" + strings.Join(ph, ",") + ")", args
 }
 
 // roundCoord rounds a coordinate to the 5-decimal precision used as part
@@ -67,26 +101,40 @@ func roundCoord(v float64) float64 { return math.Round(v*1e5) / 1e5 }
 // listFlowRoads returns every distinct road section (region, description,
 // first point) with a known first point seen within [from, to]. Unnamed
 // sections are included (description == ""): the first point alone
-// identifies them.
-func listFlowRoads(from, to time.Time) ([]FlowRoadOption, error) {
+// identifies them. levels (see normalizeLevels) filters the list to
+// sections that reached at least one of those LOS levels in the range;
+// empty = no filter.
+func listFlowRoads(from, to time.Time, levels []string) ([]FlowRoadOption, error) {
 	if err := validateHistoryRange(from, to); err != nil {
 		return nil, err
 	}
 	if flowCaptureDB == nil {
 		return []FlowRoadOption{}, nil
 	}
+	levels = normalizeLevels(levels)
+	hit, hitArgs := levelHitExpr(levels)
+	having := ""
+	if len(levels) > 0 {
+		having = "HAVING SUM(CASE WHEN " + hit + " THEN 1 ELSE 0 END) > 0"
+	}
 	// Bare columns next to MAX(fs.id) come from that same (latest) row.
-	rows, err := flowCaptureDB.Query(`
+	q := `
 		SELECT fsc.region_name, fs.description,
 		       ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5),
-		       fs.last_lat, fs.last_lng, fs.length_m, MAX(fs.id)
+		       fs.last_lat, fs.last_lng, fs.length_m, MAX(fs.id),
+		       COUNT(*), SUM(CASE WHEN ` + hit + ` THEN 1 ELSE 0 END)
 		FROM flow_segments fs
 		JOIN flow_scans fsc ON fsc.id = fs.scan_id
 		WHERE fsc.scanned_at >= ? AND fsc.scanned_at <= ? AND fs.sub_index = -1
 		  AND fs.first_lat IS NOT NULL AND fs.first_lng IS NOT NULL
 		GROUP BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)
-		ORDER BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)
-	`, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+		` + having + `
+		ORDER BY fsc.region_name, fs.description, ROUND(fs.first_lat, 5), ROUND(fs.first_lng, 5)`
+	// Placeholder order in the SQL text: SELECT's hit args, WHERE's range, HAVING's hit args.
+	args := append([]any{}, hitArgs...)
+	args = append(args, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339))
+	args = append(args, hitArgs...)
+	rows, err := flowCaptureDB.Query(q, args...)
 	if err != nil {
 		return nil, fmt.Errorf("query flow_segments: %w", err)
 	}
@@ -96,7 +144,7 @@ func listFlowRoads(from, to time.Time) ([]FlowRoadOption, error) {
 		var o FlowRoadOption
 		var lastLat, lastLng sql.NullFloat64
 		var maxID int64
-		if err := rows.Scan(&o.RegionName, &o.Description, &o.FirstLat, &o.FirstLng, &lastLat, &lastLng, &o.LengthM, &maxID); err != nil {
+		if err := rows.Scan(&o.RegionName, &o.Description, &o.FirstLat, &o.FirstLng, &lastLat, &lastLng, &o.LengthM, &maxID, &o.ScanCount, &o.LevelCount); err != nil {
 			return nil, fmt.Errorf("scan road row: %w", err)
 		}
 		o.LastLat, o.LastLng = roundCoord(lastLat.Float64), roundCoord(lastLng.Float64)
