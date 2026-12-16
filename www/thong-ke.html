@@ -932,7 +932,7 @@ async function initTkMap() {
       layout: { 'line-join': 'round', 'line-cap': 'round', visibility: 'none' },
       paint: { 'line-color': ['get', 'color'], 'line-width': 3, 'line-dasharray': [2, 1], 'line-opacity': .85 },
     });
-    _tkMap.on('click', 'tk-outside-line', e => tkShowOutsideOnMap(e.features[0].properties.key));
+    _tkMap.on('click', 'tk-outside-line', e => { const pr = e.features[0].properties; tkShowOutsideOnMap(pr.key, Number(pr.sec), e.lngLat); });
     _tkMap.on('mouseenter', 'tk-outside-line', () => { _tkMap.getCanvas().style.cursor = 'pointer'; });
     _tkMap.on('mouseleave', 'tk-outside-line', () => { _tkMap.getCanvas().style.cursor = ''; });
 
@@ -1597,7 +1597,7 @@ function renderTkLinkBar(a) {
   if (!a.flowLink) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
   const zones = (a.zoneIds || []).map(id => ({ id, label: tkZoneLabel(id) })).filter(z => z.label);
   bar.style.display = '';
-  bar.innerHTML = `Biểu đồ của <strong>cả con đường</strong> này (mọi đoạn, trong và ngoài vùng GIS).` +
+  bar.innerHTML = `Biểu đồ của <strong>riêng đoạn đường này</strong> (cùng vùng + tên + điểm đầu — không gộp với đoạn khác trùng tên; gồm cả phần trong và ngoài vùng GIS).` +
     (zones.length ? ` Xem biểu đồ của khu vực: ${zones.map(z =>
       `<button class="btn btn-secondary btn-sm" data-zone="${escHtml(z.id)}" style="margin:.1rem .2rem">📍 ${escHtml(z.label)}</button>`).join('')}` : '');
 }
@@ -1792,12 +1792,12 @@ function renderTkOutsideLayer() {
     _tkOutsideHotspots.forEach(h => {
       const secs = h.sections || [];
       if (!secs.length) { // nhóm không có đoạn chi tiết → vẽ đại diện
-        features.push({ type: 'Feature', properties: { key: h.key, color: tkLosColor(h.losLabel) },
+        features.push({ type: 'Feature', properties: { key: h.key, sec: -1, color: tkLosColor(h.losLabel) },
           geometry: { type: 'LineString', coordinates: tkOutsideLineCoords(h) } });
       } else {
-        secs.forEach(sc => {
+        secs.forEach((sc, si) => {
           const coords = sc.geometry && sc.geometry.length >= 2 ? sc.geometry.map(([lat, lng]) => [lng, lat]) : [[sc.firstLng, sc.firstLat], [sc.lastLng, sc.lastLat]];
-          features.push({ type: 'Feature', properties: { key: h.key, color: tkLosColor(sc.losLabel) },
+          features.push({ type: 'Feature', properties: { key: h.key, sec: si, color: tkLosColor(sc.losLabel) },
             geometry: { type: 'LineString', coordinates: coords } });
         });
       }
@@ -1808,7 +1808,7 @@ function renderTkOutsideLayer() {
       : '';
   } else {
     _tkOutsideHotspots.forEach(h => {
-      features.push({ type: 'Feature', properties: { key: h.key, color: tkLosColor(h.losLabel) },
+      features.push({ type: 'Feature', properties: { key: h.key, sec: -1, color: tkLosColor(h.losLabel) },
         geometry: { type: 'LineString', coordinates: tkOutsideLineCoords(h) } });
     });
     // Vẽ đại diện: mỗi nhóm chỉ 1 đường — ghi rõ số nhóm đang vẽ trên tổng số nhóm.
@@ -1831,9 +1831,40 @@ function tkDrawOutsideChange() {
 
 let _tkOutsidePopup = null;
 
-function tkShowOutsideOnMap(key) {
+// Bấm 1 ĐOẠN (chế độ "vẽ từng đoạn", sec >= 0) → chỉ chọn đúng đoạn đó: popup, zoom và
+// biểu đồ của riêng nó (vùng + tên + điểm đầu). Bấm nhóm (bảng, hoặc chế độ đại diện) → cả nhóm.
+function tkShowOutsideSectionOnMap(h, sc, lngLat) {
+  const name = sc.description || '(chưa rõ tên đường)';
+  tkLoadTimeline({
+    flowLink: true, regionName: h.regionName, description: sc.description || '', firstLat: sc.firstLat, firstLng: sc.firstLng,
+    label: `${name} (một đoạn, ngoài danh sách GIS)`, zoneIds: [], routes: [], routeCount: 0,
+  });
+  if (!_tkMapLoaded) return;
+  const coords = sc.geometry && sc.geometry.length >= 2 ? sc.geometry.map(([lat, lng]) => [lng, lat]) : [[sc.firstLng, sc.firstLat], [sc.lastLng, sc.lastLat]];
+  let minLat = Infinity, maxLat = -Infinity, minLng = Infinity, maxLng = -Infinity;
+  coords.forEach(([lng, lat]) => {
+    if (lat < minLat) minLat = lat; if (lat > maxLat) maxLat = lat;
+    if (lng < minLng) minLng = lng; if (lng > maxLng) maxLng = lng;
+  });
+  _tkMap.fitBounds([[minLng, minLat], [maxLng, maxLat]], { padding: 100, maxZoom: 17, duration: 600 });
+  document.getElementById('tkMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  if (_tkOutsidePopup) { _tkOutsidePopup.remove(); _tkOutsidePopup = null; }
+  const row = (k, v) => `<div style="font-size:.8rem;color:#333">${k}: <strong>${v}</strong></div>`;
+  const html = `<div style="font-family:sans-serif;line-height:1.6;min-width:170px">
+    <div style="font-size:.85rem;font-weight:700;color:#111">${escHtml(name)}</div>
+    <div style="font-size:.74rem;color:#666">Một đoạn trong nhóm (${h.sections ? h.sections.length : 1} đoạn) · điểm đầu ${sc.firstLat.toFixed(5)}, ${sc.firstLng.toFixed(5)}</div>
+    ${row('Số lần ùn', `${sc.congestedCount} / ${sc.scanCount} lượt quét`)}
+    ${row('TTI trung bình', Number(sc.avgTti || 0).toFixed(2))}
+    ${row('Mức LOS', escHtml(sc.losLabel || '—'))}
+  </div>`;
+  _tkOutsidePopup = new vietmapgl.Popup({ closeButton: true, closeOnClick: false, maxWidth: '260px' })
+    .setLngLat(lngLat || coords[Math.floor(coords.length / 2)]).setHTML(html).addTo(_tkMap);
+}
+
+function tkShowOutsideOnMap(key, secIdx, lngLat) {
   const h = _tkOutsideHotspots.find(x => x.key === key);
   if (!h) return;
+  if (secIdx >= 0 && h.sections && h.sections[secIdx]) { tkShowOutsideSectionOnMap(h, h.sections[secIdx], lngLat); return; }
   // The charts below the map (by time of day + by day) don't depend on it.
   tkLoadTimeline({ outside: true, key: h.key, regionName: h.regionName, gridRadiusM: _tkOutsideGridRadiusLoaded,
     label: `${h.mergedRoadNames && h.mergedRoadNames.length > 1 ? h.mergedRoadNames.join(' + ') : (h.description || '(chưa rõ tên đường)')} (ngoài danh sách GIS)`,

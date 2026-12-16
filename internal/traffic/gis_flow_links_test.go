@@ -198,3 +198,73 @@ func TestComputeFlowLinkTimelineChartsOnlyThatRoad(t *testing.T) {
 		t.Error("want an error with neither a description nor a first point")
 	}
 }
+
+// Two physically different sections can share a street name: they must be two
+// links (own stats, own geometry) and their charts must not mix.
+func TestSameNamedSectionsStayDistinctLinksAndTimelines(t *testing.T) {
+	resetFlowCaptureDB(t)
+	ensureGisInit(t)
+
+	layer := &gis.Layer{Name: "Điểm"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	for i, lat := range []float64{10.8000, 10.8500} {
+		f := &gis.Feature{LayerID: layer.ID, Label: fmt.Sprintf("Z%d", i), Kind: gis.FeatureKindPoint, Lat: lat, Lng: 106.700, RadiusM: 300}
+		if err := gis.CreateFeature(f); err != nil {
+			t.Fatal(err)
+		}
+	}
+	base := time.Date(2026, 12, 6, 8, 0, 0, 0, time.UTC)
+	for i := 0; i < 3; i++ {
+		raw := []byte(`{"sourceUpdated":"x","results":[` +
+			`{"location":{"description":"Đường Trùng","length":1000,"shape":{"links":[{"length":1000,"points":[{"lat":10.8000,"lng":106.700},{"lat":10.8000,"lng":106.710}]}]}},"currentFlow":{"speed":2,"freeFlow":8,"jamFactor":8.5}},` +
+			`{"location":{"description":"Đường Trùng","length":1000,"shape":{"links":[{"length":1000,"points":[{"lat":10.8500,"lng":106.700},{"lat":10.8500,"lng":106.710}]}]}},"currentFlow":{"speed":2,"freeFlow":8,"jamFactor":8.5}}]}`)
+		results, _, err := parseFlowResults(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for k := range results {
+			results[k].SpeedMps, results[k].FreeFlowMps, results[k].JamFactor = 2, 8, 8.5
+		}
+		if err := recordFlowScan("Quận X", base.Add(time.Duration(i)*5*time.Minute), "", len(raw), raw, results); err != nil {
+			t.Fatal(err)
+		}
+	}
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+
+	rep, err := computeGisFlowLinks(layer.ID, from, to, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rep.Links) != 2 {
+		t.Fatalf("2 same-named sections must be 2 links, got %d: %+v", len(rep.Links), rep.Links)
+	}
+	for _, l := range rep.Links {
+		if l.ScanCount != 3 {
+			t.Errorf("link at %.4f: ScanCount=%d, want 3 (its own readings only)", l.FirstLat, l.ScanCount)
+		}
+		if len(l.Pieces) == 0 || len(l.Pieces[0].Line) < 2 {
+			t.Fatalf("link at %.4f has no geometry", l.FirstLat)
+		}
+		// Own geometry: the drawn line starts at THIS link's first point, not at the other section's.
+		if d := l.Pieces[0].Line[0][1] - l.FirstLat; d > 0.0002 || d < -0.0002 {
+			t.Errorf("link at %.4f was drawn with the other section's geometry (line lat %.4f)", l.FirstLat, l.Pieces[0].Line[0][1])
+		}
+	}
+
+	sum := func(tl *HotspotTimeline) (n int) {
+		for _, s := range tl.Slots {
+			n += s.Count
+		}
+		return
+	}
+	one, err := computeFlowLinkTimeline("Quận X", "Đường Trùng", 10.8000, 106.700, from, to, 0)
+	if err != nil || sum(one) != 3 {
+		t.Errorf("chart of one section: err=%v rows=%d, want 3 (not the other same-named section)", err, sum(one))
+	}
+	legacy, _ := computeFlowLinkTimeline("Quận X", "Đường Trùng", 0, 0, from, to, 0)
+	if sum(legacy) != 6 {
+		t.Errorf("name-only request merges both sections: rows=%d, want 6", sum(legacy))
+	}
+}

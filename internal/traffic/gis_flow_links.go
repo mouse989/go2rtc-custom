@@ -91,9 +91,15 @@ type flowLinkAgg struct {
 	lastLat, lastLng     float64
 }
 
+// flowLinkKey identifies one Flow road section: region + name + first point
+// (5 decimals ≈ 1 m). The name alone is NOT unique — the same street name is
+// reused by physically different sections — so two same-named sections must
+// never be merged into one link (their stats, geometry and charts would
+// otherwise belong to whichever section happened to come first). An unnamed
+// section is identified by region + first point.
 func flowLinkKey(region, description string, firstLat, firstLng float64) string {
 	if description != "" {
-		return region + "|" + description
+		return fmt.Sprintf("%s|%s|@%.5f,%.5f", region, description, firstLat, firstLng)
 	}
 	return fmt.Sprintf("%s|@%.5f,%.5f", region, firstLat, firstLng)
 }
@@ -358,13 +364,15 @@ func computeGisFlowLinks(layerID string, from, to time.Time, minTTI float64) (*G
 	return report, nil
 }
 
-// flowLinkMatchM: how close two first points must be to be the same unnamed link.
+// flowLinkMatchM: how close two first points must be to be the same section.
 const flowLinkMatchM = 5.0
 
 // computeFlowLinkTimeline charts ONE Flow road — every row of it in the
 // region, whether or not a GIS zone covers it — by time of day and by day.
-// A named road matches by description; an unnamed one by its first point
-// (the same identity computeGisFlowLinks gave it, see flowLinkKey).
+// A section matches by description AND first point (an unnamed one by its
+// first point alone) — the same identity computeGisFlowLinks gave it, see
+// flowLinkKey. Only when no first point is given (0,0) does a named road fall
+// back to matching by name alone, merging every same-named section.
 func computeFlowLinkTimeline(region, description string, firstLat, firstLng float64, from, to time.Time, minTTI float64) (*HotspotTimeline, error) {
 	if region == "" {
 		return nil, fmt.Errorf("region is required")
@@ -372,11 +380,15 @@ func computeFlowLinkTimeline(region, description string, firstLat, firstLng floa
 	if description == "" && firstLat == 0 && firstLng == 0 {
 		return nil, fmt.Errorf("description or first point is required")
 	}
+	havePoint := firstLat != 0 || firstLng != 0
 	accept := func(desc string, lat, lng float64) bool {
-		if description != "" {
-			return desc == description
+		if desc != description {
+			return false
 		}
-		return desc == "" && haversine(lat, lng, firstLat, firstLng) <= flowLinkMatchM
+		if !havePoint { // legacy name-only request
+			return true
+		}
+		return haversine(lat, lng, firstLat, firstLng) <= flowLinkMatchM
 	}
 	tl, err := hotspotTimelineCore(region, flowLinkKey(region, description, firstLat, firstLng), from, to, minTTI, 0, nil, accept)
 	return tl, err

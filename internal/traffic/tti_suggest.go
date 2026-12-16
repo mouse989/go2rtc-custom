@@ -578,19 +578,19 @@ func enrichHotspotGeometry(out []HotspotSuggestion, scanIDByKey map[string]int64
 // from in the first place, so this is an exact (or near-exact, modulo
 // float round-tripping) match, not a fuzzy guess.
 func findMatchingFlowResult(results []flowResult, description string, firstLat, firstLng float64) *flowResult {
-	if description != "" {
-		for i := range results {
-			if results[i].Description == description {
-				return &results[i]
-			}
-		}
-		return nil
-	}
+	// The same street name can be reused by physically different sections
+	// within one scan, so the first point decides between candidates: the
+	// result with this description whose first point is nearest to the one
+	// asked for (an unnamed one has no description to compare, so only
+	// within matchToleranceM).
 	const matchToleranceM = 5.0
 	var best *flowResult
 	bestDist := math.MaxFloat64
 	for i := range results {
 		r := &results[i]
+		if r.Description != description {
+			continue
+		}
 		if len(r.Links) == 0 || len(r.Links[0].Points) == 0 {
 			continue
 		}
@@ -600,10 +600,13 @@ func findMatchingFlowResult(results []flowResult, description string, firstLat, 
 			best = r
 		}
 	}
-	if best != nil && bestDist <= matchToleranceM {
-		return best
+	if best == nil {
+		return nil
 	}
-	return nil
+	if description == "" && bestDist > matchToleranceM {
+		return nil
+	}
+	return best
 }
 
 // flattenFlowResultPoints concatenates every link's own polyline, in
