@@ -102,6 +102,10 @@ type flowGeometryLink struct {
 }
 
 type flowGeometryResult struct {
+	// RegionName is the scan region this result came from — together with
+	// Description it is the same (region, road) identity /api/flowcapture/roads
+	// lists, so the page can map a clicked road back to that road.
+	RegionName     string                   `json:"regionName,omitempty"`
 	Description    string                   `json:"description"`
 	LengthM        float64                  `json:"lengthM"`
 	Links          []flowGeometryLink       `json:"links"`
@@ -169,6 +173,14 @@ func resultsToGeometry(parsed []flowResult) []flowGeometryResult {
 	return out
 }
 
+// withRegionName stamps every result with the region it was scanned in.
+func withRegionName(rs []flowGeometryResult, region string) []flowGeometryResult {
+	for i := range rs {
+		rs[i].RegionName = region
+	}
+	return rs
+}
+
 // handleFlowCapturePageGeometry  GET /api/flowcapture/geometry?scanId=N
 // Re-parses one scan's raw_json (flow_capture_db.go stores it verbatim) and
 // returns the FULL geometry every result/link/subSegment carries — not
@@ -206,7 +218,7 @@ func handleFlowCapturePageGeometry(w http.ResponseWriter, r *http.Request) {
 
 	writeJSON(w, flowGeometryResponse{
 		ScanID: scanID, RegionName: meta.RegionName, ScannedAt: meta.ScannedAt, SourceUpdated: meta.SourceUpdated,
-		Results: resultsToGeometry(parsed),
+		Results: withRegionName(resultsToGeometry(parsed), meta.RegionName),
 	})
 }
 
@@ -269,7 +281,11 @@ func buildFlowLatestResponse(scans []FlowScanSummary) flowLatestResponse {
 		if err != nil {
 			continue
 		}
-		resp.Results = append(resp.Results, resultsToGeometry(parsed)...)
+		geo := resultsToGeometry(parsed)
+		for i := range geo {
+			geo[i].RegionName = s.RegionName
+		}
+		resp.Results = append(resp.Results, geo...)
 	}
 	return resp
 }

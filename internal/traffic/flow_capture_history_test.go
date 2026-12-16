@@ -144,3 +144,43 @@ func TestComputeRoadHourlyStatsFindsPeakHourAndRespectsLevels(t *testing.T) {
 		t.Error("expected error for empty description, got nil")
 	}
 }
+
+// The hourly-stats map matches a clicked road back to the (region,
+// description) pair /api/flowcapture/roads lists — so every geometry
+// result must carry its own region name.
+func TestBuildFlowLatestResponseStampsRegionName(t *testing.T) {
+	resetFlowCaptureDB(t)
+	setTestRegions(t, []Region{
+		{Name: "Quận 1", Enabled: true},
+		{Name: "Quận 3", Enabled: true},
+	})
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	for _, region := range []string{"Quận 1", "Quận 3"} {
+		results, _, err := parseFlowResults([]byte(realSampleJSON))
+		if err != nil {
+			t.Fatalf("parseFlowResults: %v", err)
+		}
+		if err := recordFlowScan(region, base, "", 0, []byte(realSampleJSON), results); err != nil {
+			t.Fatalf("recordFlowScan: %v", err)
+		}
+	}
+
+	scans, err := latestFlowScanPerRegion()
+	if err != nil {
+		t.Fatalf("latestFlowScanPerRegion: %v", err)
+	}
+	resp := buildFlowLatestResponse(scans)
+	if len(resp.Results) != 4 {
+		t.Fatalf("expected 2 results from each of 2 regions, got %d", len(resp.Results))
+	}
+	perRegion := map[string]int{}
+	for _, r := range resp.Results {
+		if r.RegionName == "" {
+			t.Fatalf("result %q has no regionName", r.Description)
+		}
+		perRegion[r.RegionName]++
+	}
+	if perRegion["Quận 1"] != 2 || perRegion["Quận 3"] != 2 {
+		t.Fatalf("regionName not stamped per source region: %+v", perRegion)
+	}
+}

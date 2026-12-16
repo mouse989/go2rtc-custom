@@ -42,6 +42,9 @@
   border-radius:6px; padding:.3rem .55rem; font-size:.78rem; font-family:inherit;
 }
 .fc-chart-wrap { height:220px; }
+#fcHsMap { height:480px; border-radius:10px; overflow:hidden; background:var(--surface2); }
+.fchs-legend { display:flex; flex-wrap:wrap; gap:.9rem; font-size:.72rem; color:var(--text-muted); margin-top:.4rem; }
+.fchs-legend i { display:inline-block; width:22px; height:0; border-top:4px solid; vertical-align:middle; margin-right:.3rem; }
 </style>
 </head>
 <body>
@@ -211,7 +214,7 @@
         <button id="btnFcHsLoadRoads" onclick="loadFcHsRoads()">Tải danh sách tuyến</button>
         <label style="display:inline-flex;align-items:center;gap:.3rem">
           Tuyến đường
-          <select id="fcHsRoad" style="min-width:220px"><option value="">— Chọn khoảng ngày rồi tải danh sách —</option></select>
+          <select id="fcHsRoad" style="min-width:220px" onchange="fcHsOnSelectChange()"><option value="">— Chọn khoảng ngày rồi tải danh sách —</option></select>
         </label>
         <span style="display:inline-flex;align-items:center;gap:.6rem">
           Mức ùn tính:
@@ -233,6 +236,20 @@
             <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">Tỷ lệ đạt mức đã chọn theo giờ</div>
             <div class="fc-chart-wrap"><canvas id="fcHsRateChart"></canvas></div>
           </div>
+        </div>
+      </div>
+      <div id="fcHsMapBox" style="display:none;margin-top:1rem">
+        <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">
+          🗺 Bản đồ toàn bộ tuyến / điểm / vùng — <b>bấm vào 1 tuyến màu cam</b> để phân tích riêng tuyến đó
+          <span id="fcHsMapInfo"></span><span id="fcHsMapSel" style="font-weight:600"></span>
+        </div>
+        <div id="fcHsMap"></div>
+        <div class="fchs-legend">
+          <span><i style="border-color:#f97316"></i>Tuyến có dữ liệu trong khoảng ngày (bấm để chọn)</span>
+          <span><i style="border-color:#2563eb"></i>Tuyến đang chọn / phân tích</span>
+          <span><i style="border-color:#9ca3af"></i>Tuyến khác (không có tên / không có dữ liệu trong khoảng)</span>
+          <span><i style="border-color:#a855f7;border-top-style:dashed"></i>Tuyến TTI đang theo dõi</span>
+          <span id="fcHsGisLegend"></span>
         </div>
       </div>
     </div>
@@ -816,6 +833,8 @@ async function loadFcHsRoads() {
     }
     sel.innerHTML = _fcHsRoads.map((r, i) => `<option value="${i}">${escHtml(r.regionName)} — ${escHtml(r.description)}</option>`).join('');
     statusEl.textContent = `✓ ${_fcHsRoads.length} tuyến đường`;
+    _fcHsSelIdx = -1;
+    fcHsShowMap();
   } catch (e) {
     statusEl.textContent = '✗ Lỗi: ' + e.message;
   }
@@ -825,6 +844,7 @@ async function loadFcHourlyStats() {
   const idx = document.getElementById('fcHsRoad').value;
   if (idx === '' || !_fcHsRoads[idx]) { toast('Chọn tuyến đường cần phân tích (tải danh sách tuyến trước)', 'error'); return; }
   const road = _fcHsRoads[idx];
+  fcHsSelectRoad(Number(idx), false); // đồng bộ tô sáng trên bản đồ
   const range = fcHsRangeOrNull();
   if (!range) return;
   const levels = [];
@@ -889,6 +909,207 @@ function renderFcHourlyStats(report) {
       },
     },
   }));
+}
+
+
+// ── Bản đồ toàn bộ tuyến/điểm/vùng của mục thống kê giờ ùn tắc ───────
+// Vẽ TẤT CẢ tuyến Flow (không chỉ tuyến đang chọn), tuyến TTI đang theo dõi
+// và (nếu tài khoản có quyền xem GIS) các điểm/đoạn/vùng GIS. Bấm 1 tuyến
+// Flow có dữ liệu trong khoảng ngày → chọn đúng tuyến đó và chạy lại phân tích.
+let _fcHsMap = null;
+let _fcHsMapReady = false;
+let _fcHsMapPending = null;      // data waiting for the map's 'load'
+let _fcHsMapBounds = null;       // [[minLng,minLat],[maxLng,maxLat]]
+let _fcHsRoadBounds = {};        // road idx -> bounds, for "zoom to selected"
+let _fcHsSelIdx = -1;
+let _fcHsMapSeq = 0;             // drops stale async results
+
+function fcHsRoadKey(region, description) { return (region || '') + '\u0001' + (description || ''); }
+
+function fcHsExtendBounds(b, lng, lat) {
+  if (!b) return [[lng, lat], [lng, lat]];
+  if (lng < b[0][0]) b[0][0] = lng; if (lat < b[0][1]) b[0][1] = lat;
+  if (lng > b[1][0]) b[1][0] = lng; if (lat > b[1][1]) b[1][1] = lat;
+  return b;
+}
+
+// Pure builder (no DOM/map) so it can be unit-tested: latest = response of
+// /api/flowcapture/latest, roads = the list the select shows.
+function fcHsBuildRoadFeatures(latest, roads) {
+  const idxByKey = {};
+  (roads || []).forEach((r, i) => { idxByKey[fcHsRoadKey(r.regionName, r.description)] = i; });
+  const features = [];
+  const roadBounds = {};
+  let allBounds = null;
+  (latest && latest.results || []).forEach(r => {
+    const pts = flattenResultPoints(r);
+    if (pts.length < 2) return;
+    const idx = r.description ? (idxByKey[fcHsRoadKey(r.regionName, r.description)] ?? -1) : -1;
+    const coords = pts.map(p => [p.lng, p.lat]);
+    coords.forEach(([lng, lat]) => {
+      allBounds = fcHsExtendBounds(allBounds, lng, lat);
+      if (idx >= 0) roadBounds[idx] = fcHsExtendBounds(roadBounds[idx], lng, lat);
+    });
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'LineString', coordinates: coords },
+      properties: { idx, description: r.description || '', regionName: r.regionName || '' },
+    });
+  });
+  return { features, roadBounds, allBounds, matched: Object.keys(roadBounds).length };
+}
+
+function fcHsBuildGisFeatures(gisLayers) {
+  const polys = [], lines = [], points = [];
+  let bounds = null;
+  (gisLayers || []).forEach(l => {
+    const color = l.color || '#0ea5e9';
+    (l.features || []).forEach(f => {
+      const props = { label: f.label || '', layer: l.name || '', color };
+      if (f.kind === 'point' && isFinite(f.lat) && isFinite(f.lng)) {
+        points.push({ type: 'Feature', geometry: { type: 'Point', coordinates: [f.lng, f.lat] }, properties: props });
+        bounds = fcHsExtendBounds(bounds, f.lng, f.lat);
+      } else if (f.kind === 'segment' && (f.line || []).length >= 2) {
+        lines.push({ type: 'Feature', geometry: { type: 'LineString', coordinates: f.line }, properties: props });
+        f.line.forEach(([lng, lat]) => { bounds = fcHsExtendBounds(bounds, lng, lat); });
+      } else if (f.kind === 'polygon' && (f.line || []).length >= 3) {
+        const ring = f.line.concat([f.line[0]]);
+        polys.push({ type: 'Feature', geometry: { type: 'Polygon', coordinates: [ring] }, properties: props });
+        f.line.forEach(([lng, lat]) => { bounds = fcHsExtendBounds(bounds, lng, lat); });
+      }
+    });
+  });
+  return { polys, lines, points, bounds };
+}
+
+const FCHS_EMPTY = { type: 'FeatureCollection', features: [] };
+const fcHsFC = features => ({ type: 'FeatureCollection', features });
+
+function fcHsInitMap(apiKey) {
+  _fcHsMap = new vietmapgl.Map({
+    container: 'fcHsMap', style: `https://maps.vietmap.vn/maps/styles/lm/style.json?apikey=${apiKey}`,
+    center: [106.700, 10.776], zoom: 11,
+  });
+  const m = _fcHsMap;
+  m.addControl(new vietmapgl.NavigationControl({ showCompass: false }), 'top-right');
+  m.on('load', () => {
+    ['gis-poly', 'gis-line', 'gis-pt', 'routes', 'roads'].forEach(id => m.addSource('fchs-' + id, { type: 'geojson', data: FCHS_EMPTY }));
+    m.addLayer({ id: 'fchs-gis-poly-fill', type: 'fill', source: 'fchs-gis-poly', paint: { 'fill-color': ['get', 'color'], 'fill-opacity': .14 } });
+    m.addLayer({ id: 'fchs-gis-poly-line', type: 'line', source: 'fchs-gis-poly', paint: { 'line-color': ['get', 'color'], 'line-width': 1.5, 'line-opacity': .8 } });
+    m.addLayer({ id: 'fchs-gis-line', type: 'line', source: 'fchs-gis-line', paint: { 'line-color': ['get', 'color'], 'line-width': 5, 'line-opacity': .35 } });
+    // other roads (unnamed / no data in range): gray, not clickable
+    m.addLayer({ id: 'fchs-other', type: 'line', source: 'fchs-roads', filter: ['<', ['get', 'idx'], 0],
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#9ca3af', 'line-width': 2.5, 'line-opacity': .75 } });
+    m.addLayer({ id: 'fchs-routes', type: 'line', source: 'fchs-routes',
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#a855f7', 'line-width': 2.5, 'line-dasharray': [2, 1.5], 'line-opacity': .9 } });
+    m.addLayer({ id: 'fchs-roads', type: 'line', source: 'fchs-roads', filter: ['>=', ['get', 'idx'], 0],
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#f97316', 'line-width': 4, 'line-opacity': .9 } });
+    m.addLayer({ id: 'fchs-sel', type: 'line', source: 'fchs-roads', filter: ['==', ['get', 'idx'], -2],
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#2563eb', 'line-width': 7, 'line-opacity': 1 } });
+    // wide transparent hit layer so thin roads are easy to click
+    m.addLayer({ id: 'fchs-hit', type: 'line', source: 'fchs-roads', filter: ['>=', ['get', 'idx'], 0],
+      layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#000', 'line-width': 16, 'line-opacity': 0 } });
+    m.addLayer({ id: 'fchs-gis-pt', type: 'circle', source: 'fchs-gis-pt',
+      paint: { 'circle-radius': 5, 'circle-color': ['get', 'color'], 'circle-stroke-color': '#fff', 'circle-stroke-width': 1.5 } });
+
+    m.on('click', 'fchs-hit', e => {
+      const f = e.features && e.features[0];
+      if (!f) return;
+      fcHsSelectRoad(Number(f.properties.idx), true);
+    });
+    m.on('mouseenter', 'fchs-hit', () => m.getCanvas().style.cursor = 'pointer');
+    m.on('mouseleave', 'fchs-hit', () => m.getCanvas().style.cursor = '');
+    m.on('click', 'fchs-routes', e => {
+      new vietmapgl.Popup({ closeButton: false }).setLngLat(e.lngLat)
+        .setHTML(`<div style="color:#1a1a1a;font-size:.8rem">Tuyến TTI: <b>${escHtml(e.features[0].properties.routeName || '')}</b></div>`).addTo(m);
+    });
+    ['fchs-gis-pt', 'fchs-gis-line', 'fchs-gis-poly-fill'].forEach(id => m.on('click', id, e => {
+      if (m.queryRenderedFeatures(e.point, { layers: ['fchs-hit'] }).length) return; // road click wins
+      const p = e.features[0].properties;
+      new vietmapgl.Popup({ closeButton: false }).setLngLat(e.lngLat)
+        .setHTML(`<div style="color:#1a1a1a;font-size:.8rem"><b>${escHtml(p.label || '(không tên)')}</b><br><span style="color:#555">${escHtml(p.layer || '')}</span></div>`).addTo(m);
+    }));
+    _fcHsMapReady = true;
+    if (_fcHsMapPending) { fcHsApplyMapData(_fcHsMapPending); _fcHsMapPending = null; }
+  });
+}
+
+function fcHsApplyMapData(d) {
+  const m = _fcHsMap;
+  m.getSource('fchs-roads').setData(fcHsFC(d.roads.features));
+  m.getSource('fchs-routes').setData(d.routes);
+  m.getSource('fchs-gis-poly').setData(fcHsFC(d.gis.polys));
+  m.getSource('fchs-gis-line').setData(fcHsFC(d.gis.lines));
+  m.getSource('fchs-gis-pt').setData(fcHsFC(d.gis.points));
+  _fcHsRoadBounds = d.roads.roadBounds;
+  let b = d.roads.allBounds;
+  [d.gis.bounds].forEach(x => { if (x) { b = fcHsExtendBounds(b, x[0][0], x[0][1]); b = fcHsExtendBounds(b, x[1][0], x[1][1]); } });
+  (d.routes.features || []).forEach(f => f.geometry.coordinates.forEach(([lng, lat]) => { b = fcHsExtendBounds(b, lng, lat); }));
+  _fcHsMapBounds = b;
+  if (b) m.fitBounds(b, { padding: 40, maxZoom: 16, duration: 0 });
+  fcHsHighlight(_fcHsSelIdx);
+  m.resize();
+}
+
+function fcHsHighlight(idx) {
+  _fcHsSelIdx = idx;
+  if (!_fcHsMapReady) return;
+  _fcHsMap.setFilter('fchs-sel', ['==', ['get', 'idx'], idx >= 0 ? idx : -2]);
+}
+
+// Chọn tuyến (từ bản đồ hoặc từ danh sách): đồng bộ select, tô sáng và,
+// khi bấm từ bản đồ, chạy lại phân tích đúng tuyến đó.
+function fcHsSelectRoad(idx, analyze) {
+  if (!(idx >= 0) || !_fcHsRoads[idx]) return;
+  const sel = document.getElementById('fcHsRoad');
+  sel.value = String(idx);
+  fcHsHighlight(idx);
+  const road = _fcHsRoads[idx];
+  document.getElementById('fcHsMapSel').textContent = ` · đang chọn: ${road.regionName} — ${road.description}`;
+  if (analyze) loadFcHourlyStats();
+}
+
+function fcHsOnSelectChange() {
+  const idx = document.getElementById('fcHsRoad').value;
+  if (idx === '') return;
+  fcHsSelectRoad(Number(idx), false);
+  const b = _fcHsRoadBounds[idx];
+  if (_fcHsMapReady && b) _fcHsMap.fitBounds(b, { padding: 80, maxZoom: 17, duration: 400 });
+}
+
+async function fcHsShowMap() {
+  const box = document.getElementById('fcHsMapBox');
+  box.style.display = '';
+  const seq = ++_fcHsMapSeq;
+  const info = document.getElementById('fcHsMapInfo');
+  try {
+    if (!_fcHsMap) {
+      const settings = await apiFetch('/api/settings');
+      const apiKey = (settings || {}).vietmap_api_key || '';
+      if (typeof vietmapgl === 'undefined') throw new Error('không tải được thư viện bản đồ');
+      if (!apiKey) { document.getElementById('fcHsMap').innerHTML = '<div class="fc-empty">Chưa cấu hình VietMap API Key</div>'; return; }
+      fcHsInitMap(apiKey);
+    }
+    const [latest, routes, gis] = await Promise.all([
+      apiFetch('/api/flowcapture/latest'),
+      apiFetch('/api/flowcapture/routes').catch(() => []),
+      apiFetch('/api/gis/data').catch(() => null), // không có quyền xem GIS → bỏ qua lớp này
+    ]);
+    if (seq !== _fcHsMapSeq) return;
+    const roadsData = fcHsBuildRoadFeatures(latest, _fcHsRoads);
+    const gisData = fcHsBuildGisFeatures(gis);
+    const routeData = await buildRouteSegmentsGeoJSON(routes || []);
+    if (seq !== _fcHsMapSeq) return;
+    const data = { roads: roadsData, gis: gisData, routes: routeData };
+    info.textContent = ` · ${roadsData.matched}/${_fcHsRoads.length} tuyến trong danh sách có hình học`;
+    document.getElementById('fcHsGisLegend').textContent = gis
+      ? `GIS: ${gisData.points.length} điểm, ${gisData.lines.length} đoạn, ${gisData.polys.length} vùng` : '';
+    if (_fcHsMapReady) fcHsApplyMapData(data); else _fcHsMapPending = data;
+    const cur = document.getElementById('fcHsRoad').value;
+    if (cur !== '') fcHsSelectRoad(Number(cur), false);
+  } catch (e) {
+    info.textContent = ' · lỗi bản đồ: ' + e.message;
+  }
 }
 
 let _pendingFcData = null;
