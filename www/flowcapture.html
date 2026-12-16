@@ -227,10 +227,11 @@
       </div>
       <div id="fcHsStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
       <div id="fcHsResult" style="display:none">
-        <div id="fcHsPeak" style="font-size:.85rem;font-weight:600;margin-bottom:.6rem"></div>
+        <div id="fcHsPeak" style="font-size:.85rem;font-weight:600;margin-bottom:.3rem"></div>
+        <div id="fcHsTotal" style="font-size:.8rem;color:var(--text-secondary);margin-bottom:.6rem"></div>
         <div style="display:flex;gap:1rem;flex-wrap:wrap">
           <div style="flex:1;min-width:300px">
-            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình theo khung 30 phút</div>
+            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình (cột) và TTI cao nhất (chấm đỏ) theo khung 30 phút</div>
             <div class="fc-chart-wrap"><canvas id="fcHsTtiChart"></canvas></div>
           </div>
           <div style="flex:1;min-width:300px">
@@ -907,8 +908,16 @@ function renderFcHourlyStats(report) {
     const endMin = (report.peakSlot + 1) * report.slotMinutes;
     const endLabel = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
     peakEl.textContent = `⚠ Khung giờ ùn tắc nhất: ${h.label}–${endLabel} — ` +
-      `${(h.worstRate * 100).toFixed(0)}% số lần đạt mức ${report.levels.join(',')} (TTI TB ${h.avgTti.toFixed(2)}, ${h.count} lượt quét)`;
+      `${(h.worstRate * 100).toFixed(0)}% số lần đạt mức ${report.levels.join(',')} (TTI TB ${h.avgTti.toFixed(2)}, cao nhất ${h.maxTti.toFixed(2)}, ${h.count} lượt quét)`;
   }
+
+  // Số liệu toàn khoảng (mọi lượt quét của đoạn, không chia khung giờ) — cùng
+  // cách tính "TTI TB / TTI cao nhất" của trang Gợi ý tuyến cần theo dõi TTI.
+  const tot = report.total;
+  document.getElementById('fcHsTotal').textContent = (tot && tot.count > 0)
+    ? `Toàn khoảng ngày: ${tot.count} lượt quét · TTI TB ${tot.avgTti.toFixed(2)} · TTI cao nhất ${tot.maxTti.toFixed(2)} · ` +
+      `đạt mức ${report.levels.join(',')}: ${tot.worstCount} lượt (${(tot.worstRate * 100).toFixed(0)}%)`
+    : '';
 
   _fcHsCharts.forEach(c => c.destroy());
   _fcHsCharts = [];
@@ -918,10 +927,18 @@ function renderFcHourlyStats(report) {
 
   _fcHsCharts.push(new Chart(document.getElementById('fcHsTtiChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: report.slots.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 2, maxBarThickness: 10 }] },
+    data: { labels, datasets: [
+      { type: 'bar', label: 'TTI trung bình', data: report.slots.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 2, maxBarThickness: 10, order: 2 },
+      // null (không phải 0) cho khung không có dữ liệu → không vẽ điểm giả
+      { type: 'line', label: 'TTI cao nhất', data: report.slots.map(h => h.count > 0 ? h.maxTti : null), borderColor: '#ef4444', backgroundColor: '#ef4444',
+        borderWidth: 1.5, pointRadius: 2.5, pointHoverRadius: 4, showLine: false, order: 1 },
+    ] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
+      plugins: {
+        legend: { display: true, labels: { color: txt, boxWidth: 12, font: { size: 10 } } },
+        tooltip: { callbacks: { afterBody: items => { const h = report.slots[items[0].dataIndex]; return h && h.count ? `${h.count} lượt quét` : ''; } } },
+      },
       scales: {
         x: { ticks: { color: txt, maxRotation: 0, autoSkip: true, maxTicksLimit: 12, font: { size: 10 } }, grid: { display: false } },
         y: { beginAtZero: true, ticks: { color: txt, font: { size: 10 } }, grid: { color: grid } },

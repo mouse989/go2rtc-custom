@@ -188,6 +188,11 @@ type RoadHourlyReport struct {
 	SlotMinutes int            `json:"slotMinutes"`
 	Slots       []SlotLOSStats `json:"slots"`    // always len 48, index == slot
 	PeakSlot    int            `json:"peakSlot"` // -1 when no data at all in range
+	// Total aggregates EVERY reading of the section over the whole range
+	// (all slots together) — the same "toàn khoảng" figures the TTI
+	// suggestion page shows (TTI TB / TTI cao nhất over all readings), so the
+	// two pages can be compared directly. Slot is -1 here.
+	Total SlotLOSStats `json:"total"`
 }
 
 // computeRoadHourlyStats answers "vào khung 30 phút nào trong ngày tuyến này hay đạt
@@ -217,6 +222,7 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 		RegionName: region, Description: description,
 		From: from.UTC().Format(time.RFC3339), To: to.UTC().Format(time.RFC3339),
 		Levels: levels, SlotMinutes: hourlyStatsSlotMin, Slots: make([]SlotLOSStats, hourlyStatsSlots), PeakSlot: -1,
+		Total: SlotLOSStats{Slot: -1, Label: "Toàn khoảng"},
 	}
 	for i := range report.Slots {
 		report.Slots[i].Slot = i
@@ -263,8 +269,14 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 		if ttiFused > hs.MaxTTI {
 			hs.MaxTTI = ttiFused
 		}
+		report.Total.Count++
+		report.Total.AvgTTI += ttiFused
+		if ttiFused > report.Total.MaxTTI {
+			report.Total.MaxTTI = ttiFused
+		}
 		if wantLevel[losLabel] {
 			hs.WorstCount++
+			report.Total.WorstCount++
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -278,6 +290,11 @@ func computeRoadHourlyStats(region, description string, firstLat, firstLng *floa
 			hs.WorstRate = round2(float64(hs.WorstCount) / float64(hs.Count))
 		}
 		hs.MaxTTI = round2(hs.MaxTTI)
+	}
+	if t := &report.Total; t.Count > 0 {
+		t.AvgTTI = round2(t.AvgTTI / float64(t.Count))
+		t.WorstRate = round2(float64(t.WorstCount) / float64(t.Count))
+		t.MaxTTI = round2(t.MaxTTI)
 	}
 	// Pick the slot with the highest WorstRate, among slots that actually
 	// have data; ties go to the higher AvgTTI. A separate pass, after

@@ -198,6 +198,15 @@ func TestComputeRoadHourlyStatsFindsPeakSlotAndRespectsLevels(t *testing.T) {
 	if report.PeakSlot != 15 {
 		t.Errorf("PeakSlot = %d, want 15 (07:30, same rate as 07:00 but higher TTI)", report.PeakSlot)
 	}
+	// Whole-range totals (what the TTI suggestion page also reports).
+	tot := report.Total
+	if tot.Count != 3 || tot.WorstCount != 2 || tot.MaxTTI < s14.MaxTTI || tot.MaxTTI < s15.MaxTTI {
+		t.Errorf("Total = %+v, want Count=3 WorstCount=2 and MaxTTI >= every slot's", tot)
+	}
+	wantAvg := round2((s14.AvgTTI + s15.AvgTTI + report.Slots[28].AvgTTI) / 3)
+	if d := tot.AvgTTI - wantAvg; d > 0.02 || d < -0.02 {
+		t.Errorf("Total.AvgTTI = %v, want ≈ %v (mean over all 3 readings)", tot.AvgTTI, wantAvg)
+	}
 	s28 := report.Slots[28] // 14:00 VN-local
 	if s28.Count != 1 || s28.WorstCount != 0 {
 		t.Errorf("slot 14:00: Count=%d WorstCount=%d, want 1/0 (free-flowing)", s28.Count, s28.WorstCount)
