@@ -1,6 +1,7 @@
 package traffic
 
 import (
+	"strings"
 	"testing"
 	"time"
 )
@@ -184,5 +185,55 @@ func TestBuildFlowLatestResponseStampsRegionName(t *testing.T) {
 	}
 	if perRegion["Quận 1"] != 2 || perRegion["Quận 3"] != 2 {
 		t.Fatalf("regionName not stamped per source region: %+v", perRegion)
+	}
+}
+
+// A road seen earlier in the range but absent from the NEWEST scan must
+// still get geometry (the map used to draw only the latest scan, so most
+// roads in the picker had no line to click).
+func TestListFlowRoadGeometriesCoversRoadsOutsideLatestScan(t *testing.T) {
+	resetFlowCaptureDB(t)
+	roadGeomMu.Lock()
+	roadGeomCache = map[string][][2]float64{}
+	roadGeomMu.Unlock()
+
+	record := func(region string, at time.Time, name string) {
+		raw := strings.ReplaceAll(realSampleJSON, "Duong Nguyen Thi Thap", name)
+		results, _, err := parseFlowResults([]byte(raw))
+		if err != nil {
+			t.Fatalf("parseFlowResults: %v", err)
+		}
+		if err := recordFlowScan(region, at, "", 0, []byte(raw), results); err != nil {
+			t.Fatalf("recordFlowScan: %v", err)
+		}
+	}
+	base := time.Date(2026, 11, 20, 8, 0, 0, 0, time.UTC)
+	record("Q1", base, "Đường Cũ")
+	record("Q1", base.Add(time.Hour), "Đường Mới")
+	record("Q3", base.Add(2*time.Hour), "Đường Cũ") // same name, other region
+
+	res, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour))
+	if err != nil {
+		t.Fatalf("listFlowRoadGeometries: %v", err)
+	}
+	got := map[string]int{}
+	for _, r := range res.Roads {
+		got[r.RegionName+"|"+r.Description] = len(r.Points)
+	}
+	for _, k := range []string{"Q1|Đường Cũ", "Q1|Đường Mới", "Q3|Đường Cũ"} {
+		if got[k] < 2 {
+			t.Errorf("road %q has no geometry: %+v", k, got)
+		}
+	}
+	if res.Missing != 0 || res.Partial {
+		t.Errorf("Missing=%d Partial=%v, want 0/false", res.Missing, res.Partial)
+	}
+	// Second call is served from cache and gives the same answer.
+	res2, err := listFlowRoadGeometries(base.Add(-time.Hour), base.Add(3*time.Hour))
+	if err != nil || len(res2.Roads) != 3 {
+		t.Fatalf("cached call: err=%v roads=%d", err, len(res2.Roads))
+	}
+	if _, err := listFlowRoadGeometries(time.Time{}, base); err == nil {
+		t.Error("expected range validation error")
 	}
 }

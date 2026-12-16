@@ -29,6 +29,7 @@ func registerFlowCapturePageHandlers() {
 	http.HandleFunc("/api/flowcapture/at", handleFlowCapturePageAt)
 	http.HandleFunc("/api/flowcapture/roads", handleFlowCapturePageRoads)
 	http.HandleFunc("/api/flowcapture/hourly-stats", handleFlowCapturePageHourlyStats)
+	http.HandleFunc("/api/flowcapture/road-geometries", handleFlowCapturePageRoadGeometries)
 	http.HandleFunc("/api/flowcapture/routes", handleFlowCapturePageRoutes)
 }
 
@@ -340,6 +341,31 @@ func handleFlowCapturePageRoads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, roads)
+}
+
+// handleFlowCapturePageRoadGeometries  GET /api/flowcapture/road-geometries?from=&to=
+// Polyline of every named road seen in [from, to] (not just the ones in
+// the latest scan) — the map under the hourly-stats charts. Same
+// from/to cap as /roads. See flow_road_geometry.go.
+func handleFlowCapturePageRoadGeometries(w http.ResponseWriter, r *http.Request) {
+	if !requireFlowCaptureViewer(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	from, to, err := parseHistoryRangeParams(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	res, err := listFlowRoadGeometries(from, to)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	writeJSON(w, res)
 }
 
 // handleFlowCapturePageHourlyStats  GET /api/flowcapture/hourly-stats

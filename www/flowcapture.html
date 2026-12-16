@@ -843,7 +843,7 @@ async function loadFcHsRoads() {
     sel.innerHTML = _fcHsRoads.map((r, i) => `<option value="${i}">${escHtml(r.regionName)} — ${escHtml(r.description)}</option>`).join('');
     statusEl.textContent = `✓ ${_fcHsRoads.length} tuyến đường`;
     _fcHsSelIdx = -1;
-    fcHsShowMap();
+    fcHsShowMap(range);
   } catch (e) {
     statusEl.textContent = '✗ Lỗi: ' + e.message;
   }
@@ -944,19 +944,18 @@ function fcHsExtendBounds(b, lng, lat) {
   return b;
 }
 
-// Pure builder (no DOM/map) so it can be unit-tested: latest = response of
-// /api/flowcapture/latest, roads = the list the select shows.
-function fcHsBuildRoadFeatures(latest, roads) {
+// Pure builder (no DOM/map) so it can be unit-tested.
+//   geoms  = /api/flowcapture/road-geometries — polyline of EVERY road in the
+//            picked date range (idx = its position in the select);
+//   latest = /api/flowcapture/latest — only used to also show the roads that
+//            are not in the list (unnamed / no data in range) in gray.
+function fcHsBuildRoadFeatures(geoms, latest, roads) {
   const idxByKey = {};
   (roads || []).forEach((r, i) => { idxByKey[fcHsRoadKey(r.regionName, r.description)] = i; });
   const features = [];
   const roadBounds = {};
   let allBounds = null;
-  (latest && latest.results || []).forEach(r => {
-    const pts = flattenResultPoints(r);
-    if (pts.length < 2) return;
-    const idx = r.description ? (idxByKey[fcHsRoadKey(r.regionName, r.description)] ?? -1) : -1;
-    const coords = pts.map(p => [p.lng, p.lat]);
+  const add = (coords, idx, description, regionName) => {
     coords.forEach(([lng, lat]) => {
       allBounds = fcHsExtendBounds(allBounds, lng, lat);
       if (idx >= 0) roadBounds[idx] = fcHsExtendBounds(roadBounds[idx], lng, lat);
@@ -964,8 +963,19 @@ function fcHsBuildRoadFeatures(latest, roads) {
     features.push({
       type: 'Feature',
       geometry: { type: 'LineString', coordinates: coords },
-      properties: { idx, description: r.description || '', regionName: r.regionName || '' },
+      properties: { idx, description: description || '', regionName: regionName || '' },
     });
+  };
+  (geoms && geoms.roads || []).forEach(g => {
+    const idx = idxByKey[fcHsRoadKey(g.regionName, g.description)];
+    if (idx === undefined || (g.points || []).length < 2) return;
+    add(g.points.map(p => [p[1], p[0]]), idx, g.description, g.regionName);
+  });
+  (latest && latest.results || []).forEach(r => {
+    if (r.description && idxByKey[fcHsRoadKey(r.regionName, r.description)] !== undefined) return; // already drawn from geoms
+    const pts = flattenResultPoints(r);
+    if (pts.length < 2) return;
+    add(pts.map(p => [p.lng, p.lat]), -1, r.description, r.regionName);
   });
   return { features, roadBounds, allBounds, matched: Object.keys(roadBounds).length };
 }
@@ -1142,7 +1152,7 @@ function fcHsOnSelectChange() {
   if (_fcHsMapReady && b) _fcHsMap.fitBounds(b, { padding: 80, maxZoom: 17, duration: 400 });
 }
 
-async function fcHsShowMap() {
+async function fcHsShowMap(range) {
   const box = document.getElementById('fcHsMapBox');
   box.style.display = '';
   const seq = ++_fcHsMapSeq;
@@ -1155,19 +1165,35 @@ async function fcHsShowMap() {
       if (!apiKey) { document.getElementById('fcHsMap').innerHTML = '<div class="fc-empty">Chưa cấu hình VietMap API Key</div>'; return; }
       fcHsInitMap(apiKey);
     }
-    const [latest, routes, gis] = await Promise.all([
+    const qs = new URLSearchParams({ from: range.from.toISOString(), to: range.to.toISOString() });
+    // Hình học của TẤT CẢ tuyến trong khoảng ngày. Server parse từng lần quét
+    // nên có thể trả Partial — gọi lại (phần đã xong được cache) tới khi đủ.
+    const fetchGeoms = async () => {
+      let g = null;
+      for (let i = 0; i < 15; i++) {
+        g = await apiFetch('/api/flowcapture/road-geometries?' + qs.toString());
+        if (seq !== _fcHsMapSeq) return null;
+        if (!g.partial) break;
+        info.textContent = ` · đang tải hình học tuyến… (${g.roads.length}/${_fcHsRoads.length})`;
+      }
+      return g;
+    };
+    info.textContent = ' · đang tải hình học các tuyến…';
+    const [geoms, latest, routes, gis] = await Promise.all([
+      fetchGeoms(),
       apiFetch('/api/flowcapture/latest'),
       apiFetch('/api/flowcapture/routes').catch(() => []),
       apiFetch('/api/gis/data').catch(() => null), // không có quyền xem GIS → bỏ qua lớp này
     ]);
-    if (seq !== _fcHsMapSeq) return;
-    const roadsData = fcHsBuildRoadFeatures(latest, _fcHsRoads);
+    if (seq !== _fcHsMapSeq || !geoms) return;
+    const roadsData = fcHsBuildRoadFeatures(geoms, latest, _fcHsRoads);
     const gisData = fcHsBuildGisFeatures(gis);
     fcHsInitGisToggles(gis);
     const routeData = await buildRouteSegmentsGeoJSON(routes || []);
     if (seq !== _fcHsMapSeq) return;
     const data = { roads: roadsData, gis: gisData, routes: routeData };
-    info.textContent = ` · ${roadsData.matched}/${_fcHsRoads.length} tuyến trong danh sách có hình học`;
+    info.textContent = ` · vẽ ${roadsData.matched}/${_fcHsRoads.length} tuyến trong danh sách` +
+      (roadsData.matched < _fcHsRoads.length ? ` (${_fcHsRoads.length - roadsData.matched} tuyến không có hình học trong dữ liệu đã lưu — vẫn chọn được từ danh sách)` : '');
     document.getElementById('fcHsGisLegend').textContent = gis
       ? `GIS: ${gisData.points.length} điểm, ${gisData.lines.length} đoạn, ${gisData.polys.length} vùng` : '';
     if (_fcHsMapReady) fcHsApplyMapData(data); else _fcHsMapPending = data;
