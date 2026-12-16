@@ -220,3 +220,18 @@ func ClassifyLOS(tti float64, levels []LOSLevel) LOSLevel {
 	}
 	return result
 }
+
+// SetConfigForTest swaps the in-memory calibration config (no file write) and
+// returns a function that restores the previous one. For other packages'
+// tests that must prove their LOS handling follows the admin's table.
+func SetConfigForTest(c Config) (restore func()) {
+	cfgMu.Lock()
+	prev := cfg
+	cfg = c
+	cfgMu.Unlock()
+	return func() {
+		cfgMu.Lock()
+		cfg = prev
+		cfgMu.Unlock()
+	}
+}

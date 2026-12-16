@@ -119,58 +119,8 @@ func listFlowRoadGeometries(from, to time.Time, levels []string) (*FlowRoadGeome
 		return nil, err
 	}
 
-	found := map[string][][2]float64{}
-	roadGeomMu.Lock()
-	for k := range needed {
-		if pts, ok := roadGeomCache[k]; ok {
-			found[k] = pts
-			delete(needed, k)
-		}
-	}
-	roadGeomMu.Unlock()
-
-	parsedScans := 0
-	for len(needed) > 0 {
-		// Scan covering the most still-needed roads (by "latest scan" membership).
-		count := map[int64]int{}
-		for k := range needed {
-			count[scanOf[k]]++
-		}
-		ids := make([]int64, 0, len(count))
-		for id := range count {
-			ids = append(ids, id)
-		}
-		sort.Slice(ids, func(i, j int) bool {
-			if count[ids[i]] != count[ids[j]] {
-				return count[ids[i]] > count[ids[j]]
-			}
-			return ids[i] > ids[j]
-		})
-		if parsedScans >= maxRoadGeomScansPerRequest {
-			out.Partial = true
-			break
-		}
-		id := ids[0]
-		parsedScans++
-		resolveRoadsFromScan(id, needed, found)
-		// Whatever this scan was supposed to supply but didn't (unreadable
-		// scan, or the road is simply not in its raw_json) is missing —
-		// drop the claim so we never retry the same scan.
-		for k := range needed {
-			if scanOf[k] == id {
-				delete(needed, k)
-			}
-		}
-	}
-
-	roadGeomMu.Lock()
-	if len(roadGeomCache) > maxRoadGeomCacheEntries {
-		roadGeomCache = map[string][][2]float64{}
-	}
-	for k, pts := range found {
-		roadGeomCache[k] = pts
-	}
-	roadGeomMu.Unlock()
+	found, partial := resolveRoadGeometries(needed, scanOf, maxRoadGeomScansPerRequest)
+	out.Partial = partial
 
 	for _, k := range allKeys {
 		pts, ok := found[k]
@@ -194,6 +144,72 @@ func listFlowRoadGeometries(from, to time.Time, levels []string) (*FlowRoadGeome
 		return out.Roads[i].FirstLng < out.Roads[j].FirstLng
 	})
 	return out, nil
+}
+
+// resolveRoadGeometries finds the polyline of every road in needed (key →
+// identity; scanOf: key → a recent scan that contains it). Cached roads cost
+// nothing; the rest are read by parsing scans, the one covering the most
+// still-missing roads first, at most budget scans. Roads whose scan was
+// unreadable (or didn't contain them) are simply absent from the result;
+// partial reports that the budget ran out with roads still unresolved.
+func resolveRoadGeometries(needed map[string]roadNeed, scanOf map[string]int64, budget int) (found map[string][][2]float64, partial bool) {
+	found = map[string][][2]float64{}
+	pending := make(map[string]roadNeed, len(needed))
+	for k, n := range needed {
+		pending[k] = n
+	}
+	roadGeomMu.Lock()
+	for k := range pending {
+		if pts, ok := roadGeomCache[k]; ok {
+			found[k] = pts
+			delete(pending, k)
+		}
+	}
+	roadGeomMu.Unlock()
+
+	parsedScans := 0
+	for len(pending) > 0 {
+		// Scan covering the most still-needed roads (by "latest scan" membership).
+		count := map[int64]int{}
+		for k := range pending {
+			count[scanOf[k]]++
+		}
+		ids := make([]int64, 0, len(count))
+		for id := range count {
+			ids = append(ids, id)
+		}
+		sort.Slice(ids, func(i, j int) bool {
+			if count[ids[i]] != count[ids[j]] {
+				return count[ids[i]] > count[ids[j]]
+			}
+			return ids[i] > ids[j]
+		})
+		if parsedScans >= budget {
+			partial = true
+			break
+		}
+		id := ids[0]
+		parsedScans++
+		resolveRoadsFromScan(id, pending, found)
+		// Whatever this scan was supposed to supply but didn't (unreadable
+		// scan, or the road is simply not in its raw_json) is missing —
+		// drop the claim so we never retry the same scan.
+		for k := range pending {
+			if scanOf[k] == id {
+				delete(pending, k)
+			}
+		}
+	}
+
+	roadGeomMu.Lock()
+	if len(roadGeomCache) > maxRoadGeomCacheEntries {
+		roadGeomCache = map[string][][2]float64{}
+	}
+	for k, pts := range found {
+		roadGeomCache[k] = pts
+	}
+	roadGeomMu.Unlock()
+	return found, partial
 }
 
 // resolveRoadsFromScan parses one scan and moves every still-needed road it

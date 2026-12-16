@@ -203,7 +203,7 @@ func computeGisRoutingLegs(layerID, featureID string, from, to time.Time, minTTI
 		return nil, fmt.Errorf("gis layer not found: %s", layerID)
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	legs, byKey, pointsByRoute := zoneLegSlots(layerID, featureID)
 	aggs, err := traveltime.AggregateLegs(legRouteIDs(pointsByRoute), from, to, minTTI)
@@ -285,7 +285,7 @@ func computeGisRoutingLegMatrix(layerID, featureID string, from, to time.Time, m
 		return nil, err
 	}
 	if minTTI <= 0 {
-		minTTI = defaultHotspotMinTTI
+		minTTI = defaultHotspotMinTTI()
 	}
 	m := &GisLegMatrix{FeatureID: featureID, Label: feature.Label, MinTTI: minTTI, Days: gisAreaTimelineEmptyDays(from, to)}
 	for i := 0; i < 48; i++ {

@@ -153,8 +153,8 @@
     <div class="tts-section">
       <h3>🔎 Bộ lọc điểm nóng</h3>
       <p class="tts-hint">
-        Tổng hợp từ dữ liệu Flow Capture (internal/traffic) — các đoạn đường ùn tắc (TTI ≥ ngưỡng chọn, theo đúng 6 mức LOS A-F
-        đang dùng ở Tổng quan giao thông) lặp lại nhiều lần trong khoảng ngày chọn, loại trừ các đoạn đã có tuyến TTI theo dõi gần đó.
+        Tổng hợp từ dữ liệu Flow Capture (internal/traffic) — các đoạn đường ùn tắc (TTI ≥ ngưỡng chọn, theo đúng các mức LOS
+        do admin cấu hình, cùng bảng LOS ↔ TTI đang dùng ở Tổng quan giao thông) lặp lại nhiều lần trong khoảng ngày chọn, loại trừ các đoạn đã có tuyến TTI theo dõi gần đó.
         Mỗi khoảng ngày khác nhau có thể cho ra điểm nóng khác nhau, nên bắt buộc chọn Từ ngày/Đến ngày (tối đa 62 ngày) —
         không tự suy luận từ "N ngày gần nhất" để tránh truy vấn toàn bộ dữ liệu đã lưu.
       </p>
@@ -164,12 +164,7 @@
         <label>Đến ngày</label>
         <input type="date" id="ttsTo">
         <label>Mức ùn tối thiểu</label>
-        <select id="ttsMinTti">
-          <option value="1.49">≥ C (TTI 1.49)</option>
-          <option value="1.96" selected>≥ D (TTI 1.96)</option>
-          <option value="2.56">≥ E (TTI 2.56)</option>
-          <option value="3.45">≥ F (TTI 3.45)</option>
-        </select>
+        <select id="ttsMinTti" title="Các mức và ngưỡng TTI lấy từ cấu hình LOS của admin"><option value="1.96">đang tải mức LOS…</option></select>
         <label>Số lần xuất hiện tối thiểu</label>
         <input type="number" id="ttsMinOccurrences" min="1" step="1" value="1" style="width:64px"
           title="Chỉ hiện các đoạn/tuyến đã đạt mức ùn tối thiểu ở trên ÍT NHẤT bấy nhiêu lần trong khoảng ngày đã chọn — mặc định 1 (từng đạt ít nhất 1 lần); tăng lên để chỉ xem các điểm ùn lặp lại nhiều lần.">
@@ -189,7 +184,8 @@
           <option value="200">200</option>
           <option value="500">500</option>
           <option value="1000">1000</option>
-          <option value="2000">2000 (tối đa)</option>
+          <option value="2000">2000</option>
+          <option value="all">Tất cả (liệt kê hết)</option>
         </select>
         <label><input type="checkbox" id="ttsHideCovered" checked onchange="ttsHideCoveredChange()"> Chỉ hiện khu vực chưa theo dõi</label>
         <button class="btn btn-secondary" id="ttsRefreshBtn" onclick="loadHotspots()">↻ Làm mới</button>
@@ -225,7 +221,7 @@
               <th class="tts-sortable" onclick="ttsSortBy('congestedCount')" title="Bấm để sắp xếp">Số lần xuất hiện <span class="tts-sort-arrow" data-key="congestedCount"></span></th>
               <th class="tts-sortable" onclick="ttsSortBy('avgJamFactor')" title="Bấm để sắp xếp">JF TB <span class="tts-sort-arrow" data-key="avgJamFactor"></span></th>
               <th class="tts-sortable" onclick="ttsSortBy('avgTti')" title="Bấm để sắp xếp — trung bình trên mọi lượt quét trong khoảng ngày đã lọc">TTI trung bình <span class="tts-sort-arrow" data-key="avgTti"></span></th>
-              <th class="tts-sortable" onclick="ttsSortBy('losLabel')" title="Bấm để sắp xếp — phân loại theo TTI trung bình, so với ngưỡng 6 mức LOS (A-F) đang cấu hình ở trang Admin Config">Mức LOS <span class="tts-sort-arrow" data-key="losLabel"></span></th>
+              <th class="tts-sortable" onclick="ttsSortBy('losLabel')" title="Bấm để sắp xếp — phân loại theo TTI trung bình, so với ngưỡng các mức LOS đang cấu hình ở trang Admin Config">Mức LOS <span class="tts-sort-arrow" data-key="losLabel"></span></th>
               <th>Lần cuối phát hiện</th>
               <th>Trạng thái</th>
               <th></th>
@@ -511,7 +507,7 @@ async function loadHotspots() {
     const total = report.totalMatched || 0;
     statusEl.textContent = total > _ttsHotspots.length
       ? `✓ Đang hiển thị ${_ttsHotspots.length} / ${total.toLocaleString('vi-VN')} điểm nóng phù hợp — tăng "Số lượng hiển thị tối đa" ở trên để xem thêm`
-      : `✓ ${_ttsHotspots.length} điểm nóng`;
+      : `✓ ${_ttsHotspots.length.toLocaleString('vi-VN')} điểm nóng${document.getElementById('ttsLimit').value === 'all' ? ' (liệt kê hết)' : ''}`;
     renderTtsDataQuality(report.dataQuality);
     renderTtsTable();
     renderTtsHotspotLayer();
@@ -541,8 +537,38 @@ function renderTtsDataQuality(dq) {
     (dq.zeroSpeedCount ? ` · ${dq.zeroSpeedCount.toLocaleString('vi-VN')} lượt không có dữ liệu tốc độ (speed=0)` : '');
 }
 
+// Bảng LOS ↔ TTI của admin (Admin Config → mức LOS, GET /api/trafficmetrics/config):
+// nhãn, ngưỡng TTI và màu — "Mức ùn tối thiểu", màu bản đồ/bảng và thứ tự sắp xếp
+// đều theo bảng này, không cố định. Giá trị dưới chỉ dùng tới khi (hoặc nếu) không tải được.
+let _ttsLosLevels = [
+  { label: 'A', ttiMin: 1.00, color: '#00E676' }, { label: 'B', ttiMin: 1.18, color: '#64DD17' },
+  { label: 'C', ttiMin: 1.49, color: '#8BC34A' }, { label: 'D', ttiMin: 1.96, color: '#FFC107' },
+  { label: 'E', ttiMin: 2.56, color: '#FF9800' }, { label: 'F', ttiMin: 3.45, color: '#D50000' },
+];
+
 function ttsLosColor(label) {
-  return { A: '#00E676', B: '#64DD17', C: '#8BC34A', D: '#FFC107', E: '#FF9800', F: '#D50000' }[label] || '#9ca3af';
+  const lv = _ttsLosLevels.find(l => l.label === label);
+  return lv ? lv.color : '#9ca3af';
+}
+
+async function loadTtsLosConfig() {
+  try {
+    const c = await apiFetch('/api/trafficmetrics/config');
+    if (c && Array.isArray(c.losLevels) && c.losLevels.length) {
+      _ttsLosLevels = c.losLevels.slice().sort((a, b) => a.ttiMin - b.ttiMin);
+    }
+  } catch (_) { /* giữ mặc định */ }
+  renderTtsMinTtiOptions();
+}
+
+// Mỗi mức LOS trên mức thấp nhất là 1 lựa chọn "≥ nhãn (TTI ngưỡng)"; mặc định ≥ D.
+function renderTtsMinTtiOptions() {
+  const sel = document.getElementById('ttsMinTti');
+  const prev = sel.selectedOptions[0] && sel.selectedOptions[0].dataset.label;
+  const bands = _ttsLosLevels.slice(1);
+  sel.innerHTML = bands.map(lv => `<option value="${lv.ttiMin}" data-label="${escHtml(lv.label)}">≥ ${escHtml(lv.label)} (TTI ${lv.ttiMin})</option>`).join('');
+  const keep = bands.find(lv => lv.label === prev) || bands.find(lv => String(lv.label).toUpperCase() === 'D') || bands[Math.floor(bands.length / 2)];
+  if (keep) sel.value = String(keep.ttiMin);
 }
 
 // Sắp xếp bảng điểm nóng theo cột — mặc định "Số lần xuất hiện" (số lần
@@ -562,7 +588,6 @@ let _ttsSortDir = 'desc';
 let _ttsPage = 1;
 let _ttsPageSize = 20;
 
-const TTS_LOS_ORDER = { A: 0, B: 1, C: 2, D: 3, E: 4, F: 5 };
 
 function ttsSortBy(key) {
   if (_ttsSortKey === key) {
@@ -576,7 +601,7 @@ function ttsSortBy(key) {
 }
 
 function ttsSortValue(h, key) {
-  if (key === 'losLabel') return TTS_LOS_ORDER[h.losLabel] ?? -1;
+  if (key === 'losLabel') return _ttsLosLevels.findIndex(l => l.label === h.losLabel);
   return h[key];
 }
 
@@ -1306,6 +1331,7 @@ function loadTtsRoadTypes() {
   loadTtsRoadTypes();
   ttsDefaultDates();
   if (isAdmin()) document.getElementById('ttsWardAdminTools').style.display = 'inline-flex';
+  await loadTtsLosConfig(); // trước loadHotspots: bộ lọc "Mức ùn tối thiểu" lấy từ cấu hình LOS
   await Promise.all([initTtsMap(), loadTtsRoutes(), loadTtsRegions(), loadTtsWards(), loadHotspots()]);
 })();
 </script>

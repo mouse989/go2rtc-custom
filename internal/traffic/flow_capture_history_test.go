@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AlexxIT/go2rtc/internal/trafficmetrics"
 )
 
 func TestValidateHistoryRange(t *testing.T) {
@@ -198,6 +200,15 @@ func TestComputeRoadHourlyStatsFindsPeakSlotAndRespectsLevels(t *testing.T) {
 	if report.PeakSlot != 15 {
 		t.Errorf("PeakSlot = %d, want 15 (07:30, same rate as 07:00 but higher TTI)", report.PeakSlot)
 	}
+	// Whole-range totals (what the TTI suggestion page also reports).
+	tot := report.Total
+	if tot.Count != 3 || tot.WorstCount != 2 || tot.MaxTTI < s14.MaxTTI || tot.MaxTTI < s15.MaxTTI {
+		t.Errorf("Total = %+v, want Count=3 WorstCount=2 and MaxTTI >= every slot's", tot)
+	}
+	wantAvg := round2((s14.AvgTTI + s15.AvgTTI + report.Slots[28].AvgTTI) / 3)
+	if d := tot.AvgTTI - wantAvg; d > 0.02 || d < -0.02 {
+		t.Errorf("Total.AvgTTI = %v, want ≈ %v (mean over all 3 readings)", tot.AvgTTI, wantAvg)
+	}
 	s28 := report.Slots[28] // 14:00 VN-local
 	if s28.Count != 1 || s28.WorstCount != 0 {
 		t.Errorf("slot 14:00: Count=%d WorstCount=%d, want 1/0 (free-flowing)", s28.Count, s28.WorstCount)
@@ -345,5 +356,66 @@ func TestListFlowRoadsFiltersByLevels(t *testing.T) {
 	// reported Missing — but the free-flowing one must not be considered at all.
 	if err != nil || geo.Missing != 1 || geo.Partial || len(geo.Roads) != 0 {
 		t.Fatalf("geometry filter: want Missing=1 (only Đường Ùn considered), got err=%v %+v", err, geo)
+	}
+}
+
+// The LOS ↔ TTI thresholds come from the admin's LOS table: changing a level's
+// boundary (or renaming levels) must change what "mức F" means for the Flow
+// statistics filter, the hourly stats and the default minimum TTI.
+func TestFlowLevelFilterFollowsAdminLOSConfig(t *testing.T) {
+	resetFlowCaptureDB(t)
+	base := time.Date(2026, 11, 20, 0, 0, 0, 0, time.UTC)
+	// TTI of these readings under the default formula is what it is; read it back.
+	seedFlowScan(t, "Quận 1", "Đường X", base, 1.0, 8.0, 9.5, 10.80, 106.70, 10.81, 106.71)
+	var tti float64
+	if err := flowCaptureDB.QueryRow(`SELECT tti_fused FROM flow_segments WHERE sub_index = -1`).Scan(&tti); err != nil || tti < 2 {
+		t.Fatalf("seed TTI = %v (err %v), want a clearly congested value", tti, err)
+	}
+	from, to := base.Add(-time.Hour), base.Add(time.Hour)
+	mk := func(fMin float64) trafficmetrics.Config {
+		c := trafficmetrics.GetConfig()
+		c.LOSLevels = []trafficmetrics.LOSLevel{
+			{Label: "A", TTIMin: 1.0, Color: "#00E676"}, {Label: "B", TTIMin: 1.5, Color: "#64DD17"},
+			{Label: "D", TTIMin: 2.0, Color: "#FFC107"}, {Label: "F", TTIMin: fMin, Color: "#D50000"},
+		}
+		return c
+	}
+
+	// F starts above this reading → it is not an F reading.
+	restore := trafficmetrics.SetConfigForTest(mk(tti + 1))
+	roads, err := listFlowRoads(from, to, []string{"F"})
+	if err != nil || len(roads) != 0 {
+		t.Fatalf("F boundary above the reading: want no roads, got %+v (err %v)", roads, err)
+	}
+	rep, err := computeRoadHourlyStats("Quận 1", "Đường X", nil, nil, from, to, []string{"F"})
+	if err != nil || rep.Total.WorstCount != 0 {
+		t.Fatalf("hourly: want WorstCount 0, got %+v (err %v)", rep, err)
+	}
+	// …but it IS a D reading (between D and F boundaries).
+	if roads, _ := listFlowRoads(from, to, []string{"D"}); len(roads) != 1 {
+		t.Errorf("D band should contain the reading, got %+v", roads)
+	}
+	restore()
+
+	// F boundary moved BELOW the reading → now an F reading, with no rescan.
+	restore = trafficmetrics.SetConfigForTest(mk(tti - 0.5))
+	defer restore()
+	if roads, _ := listFlowRoads(from, to, []string{"F"}); len(roads) != 1 {
+		t.Fatalf("F boundary below the reading: want 1 road, got %+v", roads)
+	}
+	rep, _ = computeRoadHourlyStats("Quận 1", "Đường X", nil, nil, from, to, []string{"F"})
+	if rep.Total.WorstCount != 1 || len(rep.LevelBands) != 1 || rep.LevelBands[0].Label != "F" || rep.LevelBands[0].TTIMax != nil {
+		t.Errorf("hourly under moved boundary: %+v", rep)
+	}
+	// Level "E" does not exist in this table → dropped; nothing valid → error.
+	if _, err := computeRoadHourlyStats("Quận 1", "Đường X", nil, nil, from, to, []string{"E"}); err == nil {
+		t.Error("expected error for a level missing from the admin table")
+	}
+	// Default minimum TTI = the configured "D" boundary (2.0 here), not a constant.
+	if got := defaultHotspotMinTTI(); got != 2.0 {
+		t.Errorf("defaultHotspotMinTTI = %v, want 2.0 (configured D)", got)
+	}
+	if got := congestedLevelLabels(); len(got) != 2 || got[0] != "D" || got[1] != "F" {
+		t.Errorf("congestedLevelLabels = %v, want [D F]", got)
 	}
 }

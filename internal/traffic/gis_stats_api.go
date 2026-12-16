@@ -367,9 +367,9 @@ func handleThongKeGisOutsideHotspots(w http.ResponseWriter, r *http.Request) {
 	minScans, _ := strconv.Atoi(q.Get("minScans"))
 	minCongestedCount, _ := strconv.Atoi(q.Get("minOccurrences"))
 	gridRadiusM, _ := strconv.ParseFloat(q.Get("gridRadiusM"), 64)
-	limit, _ := strconv.Atoi(q.Get("limit"))
+	limit := parseHotspotLimit(q.Get("limit"))
 
-	report, err := computeGisOutsideHotspots(layerID, from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit)
+	report, err := computeGisOutsideHotspots(layerID, from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit, q.Get("segments") == "1")
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return

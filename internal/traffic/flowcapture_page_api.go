@@ -316,7 +316,7 @@ func handleFlowCapturePageAt(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, buildFlowLatestResponse(scans))
 }
 
-// parseLevelsParam reads the optional ?levels=D,E,F filter (empty = none).
+// parseLevelsParam reads the optional ?levels=D,E,F filter (labels of the admin LOS table) (empty = none).
 func parseLevelsParam(r *http.Request) []string {
 	v := r.URL.Query().Get("levels")
 	if v == "" {
@@ -402,7 +402,7 @@ func handleFlowCapturePageHourlyStats(w http.ResponseWriter, r *http.Request) {
 	}
 	region := r.URL.Query().Get("region")
 	description := r.URL.Query().Get("description")
-	levels := []string{"D", "E", "F"}
+	levels := congestedLevelLabels() // default: the configured levels from "D" upward
 	if v := r.URL.Query().Get("levels"); v != "" {
 		levels = strings.Split(v, ",")
 	}

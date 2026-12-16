@@ -205,7 +205,7 @@
     <div class="fc-section">
       <h3><span>📊 Thống kê giờ ùn tắc theo tuyến đường</span></h3>
       <p style="font-size:.76rem;color:var(--text-muted);margin:0 0 .8rem">
-        Chọn khoảng ngày (tối đa 62 ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu) và <b>mức ùn</b> (D/E/F) — danh sách tuyến chỉ gồm các đoạn đã từng đạt mức đã tích (ví dụ chỉ tích F, hoặc E+F) — rồi chọn 1 tuyến đường để xem
+        Chọn khoảng ngày (tối đa 62 ngày — để tránh truy vấn toàn bộ dữ liệu đã lưu) và <b>mức ùn</b> (các mức LOS do admin cấu hình, ngưỡng TTI hiện cạnh mỗi mức) — danh sách tuyến chỉ gồm các đoạn đã từng đạt mức đã tích (ví dụ chỉ tích F, hoặc E+F) — rồi chọn 1 tuyến đường để xem
         khung 30 phút nào trong ngày tuyến đó hay đạt mức ùn đã chọn nhất. Mỗi đoạn đường được phân biệt theo
         <b>vùng + tên + điểm đầu</b> (cùng tên nhưng ở vị trí khác là các đoạn riêng; đoạn không tên ghi “(không tên)”).
       </p>
@@ -219,18 +219,17 @@
         </label>
         <span style="display:inline-flex;align-items:center;gap:.6rem">
           <span title="Lọc danh sách tuyến: chỉ tải các đoạn đã từng đạt mức ùn được tích trong khoảng ngày; đồng thời là mức dùng để tính tỷ lệ khi Phân tích">Mức ùn (lọc tuyến + tính tỷ lệ):</span>
-          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelD" checked onchange="fcHsLevelsChanged()"> D</label>
-          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelE" checked onchange="fcHsLevelsChanged()"> E</label>
-          <label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer"><input type="checkbox" id="fcHsLevelF" checked onchange="fcHsLevelsChanged()"> F</label>
+          <span id="fcHsLevels" style="display:inline-flex;align-items:center;gap:.6rem;flex-wrap:wrap"><span style="color:var(--text-muted)">đang tải mức LOS…</span></span>
         </span>
         <button id="btnFcHsAnalyze" onclick="loadFcHourlyStats()">Phân tích</button>
       </div>
       <div id="fcHsStatus" style="font-size:.78rem;color:var(--text-muted);margin-bottom:.6rem"></div>
       <div id="fcHsResult" style="display:none">
-        <div id="fcHsPeak" style="font-size:.85rem;font-weight:600;margin-bottom:.6rem"></div>
+        <div id="fcHsPeak" style="font-size:.85rem;font-weight:600;margin-bottom:.3rem"></div>
+        <div id="fcHsTotal" style="font-size:.8rem;color:var(--text-secondary);margin-bottom:.6rem"></div>
         <div style="display:flex;gap:1rem;flex-wrap:wrap">
           <div style="flex:1;min-width:300px">
-            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình theo khung 30 phút</div>
+            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình (cột) và TTI cao nhất (chấm đỏ) theo khung 30 phút</div>
             <div class="fc-chart-wrap"><canvas id="fcHsTtiChart"></canvas></div>
           </div>
           <div style="flex:1;min-width:300px">
@@ -827,10 +826,35 @@ function fcHsRangeOrNull() {
 // chosen range (GET /api/flowcapture/roads), never the full per-scan
 // detail, so picking a huge range here stays cheap; the server still caps
 // it at 62 days either way (validateHistoryRange, flow_capture_history.go).
-// Mức ùn đang tích (D/E/F). Dùng cho CẢ lọc danh sách tuyến lẫn tính tỷ lệ.
+// Các mức LOS (nhãn + ngưỡng TTI) lấy từ cấu hình admin (Admin Config → mức
+// LOS, GET /api/trafficmetrics/config) — không cố định D/E/F. Mặc định tích các
+// mức từ "D" trở lên (giống mặc định của server).
+let _fcHsLos = [
+  { label: 'A', ttiMin: 1.00 }, { label: 'B', ttiMin: 1.18 }, { label: 'C', ttiMin: 1.49 },
+  { label: 'D', ttiMin: 1.96 }, { label: 'E', ttiMin: 2.56 }, { label: 'F', ttiMin: 3.45 },
+]; // chỉ dùng tới khi (hoặc nếu) cấu hình không tải được
+async function fcHsInitLevels() {
+  try {
+    const c = await apiFetch('/api/trafficmetrics/config');
+    if (c && Array.isArray(c.losLevels) && c.losLevels.length) {
+      _fcHsLos = c.losLevels.slice().sort((a, b) => a.ttiMin - b.ttiMin);
+    }
+  } catch (_) { /* giữ mặc định */ }
+  const dLevel = _fcHsLos.find(l => String(l.label).toUpperCase() === 'D') || _fcHsLos[Math.floor(_fcHsLos.length / 2)];
+  const minDefault = dLevel ? dLevel.ttiMin : 0;
+  document.getElementById('fcHsLevels').innerHTML = _fcHsLos.map((l, i) => {
+    const next = _fcHsLos[i + 1];
+    const range = !next ? `TTI ≥ ${l.ttiMin}` : (i === 0 ? `TTI < ${next.ttiMin}` : `TTI ${l.ttiMin} đến < ${next.ttiMin}`);
+    return `<label style="display:inline-flex;align-items:center;gap:.25rem;cursor:pointer" title="${escHtml(range)}">` +
+      `<input type="checkbox" data-level="${escHtml(l.label)}" ${l.ttiMin >= minDefault ? 'checked' : ''} onchange="fcHsLevelsChanged()">` +
+      `${escHtml(l.label)} <span style="color:var(--text-muted);font-size:.72rem">(≥ ${l.ttiMin})</span></label>`;
+  }).join('');
+}
+
+// Mức ùn đang tích (theo cấu hình LOS). Dùng cho CẢ lọc danh sách tuyến lẫn tính tỷ lệ.
 function fcHsSelectedLevels() {
   const levels = [];
-  ['D', 'E', 'F'].forEach(l => { if (document.getElementById('fcHsLevel' + l).checked) levels.push(l); });
+  document.querySelectorAll('#fcHsLevels input[data-level]').forEach(cb => { if (cb.checked) levels.push(cb.dataset.level); });
   return levels;
 }
 let _fcHsListLevels = null; // mức đã dùng để lọc danh sách tuyến hiện tại
@@ -897,6 +921,13 @@ async function loadFcHourlyStats() {
   }
 }
 
+// "F (TTI ≥ 3.45)" / "E (TTI 2.56–<3.45), F (TTI ≥ 3.45)" — ngưỡng lấy từ cấu hình admin.
+function fcHsLevelsText(report) {
+  const bands = report.levelBands || [];
+  if (!bands.length) return (report.levels || []).join(',');
+  return bands.map(b => b.ttiMax == null ? `${b.label} (TTI ≥ ${b.ttiMin})` : (b.ttiMin > 0 ? `${b.label} (TTI ${b.ttiMin}–<${b.ttiMax})` : `${b.label} (TTI <${b.ttiMax})`)).join(', ');
+}
+
 function renderFcHourlyStats(report) {
   document.getElementById('fcHsResult').style.display = '';
   const peakEl = document.getElementById('fcHsPeak');
@@ -907,8 +938,16 @@ function renderFcHourlyStats(report) {
     const endMin = (report.peakSlot + 1) * report.slotMinutes;
     const endLabel = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
     peakEl.textContent = `⚠ Khung giờ ùn tắc nhất: ${h.label}–${endLabel} — ` +
-      `${(h.worstRate * 100).toFixed(0)}% số lần đạt mức ${report.levels.join(',')} (TTI TB ${h.avgTti.toFixed(2)}, ${h.count} lượt quét)`;
+      `${(h.worstRate * 100).toFixed(0)}% số lần đạt mức ${fcHsLevelsText(report)} (TTI TB ${h.avgTti.toFixed(2)}, cao nhất ${h.maxTti.toFixed(2)}, ${h.count} lượt quét)`;
   }
+
+  // Số liệu toàn khoảng (mọi lượt quét của đoạn, không chia khung giờ) — cùng
+  // cách tính "TTI TB / TTI cao nhất" của trang Gợi ý tuyến cần theo dõi TTI.
+  const tot = report.total;
+  document.getElementById('fcHsTotal').textContent = (tot && tot.count > 0)
+    ? `Toàn khoảng ngày: ${tot.count} lượt quét · TTI TB ${tot.avgTti.toFixed(2)} · TTI cao nhất ${tot.maxTti.toFixed(2)} · ` +
+      `đạt mức ${fcHsLevelsText(report)}: ${tot.worstCount} lượt (${(tot.worstRate * 100).toFixed(0)}%)`
+    : '';
 
   _fcHsCharts.forEach(c => c.destroy());
   _fcHsCharts = [];
@@ -918,10 +957,18 @@ function renderFcHourlyStats(report) {
 
   _fcHsCharts.push(new Chart(document.getElementById('fcHsTtiChart'), {
     type: 'bar',
-    data: { labels, datasets: [{ data: report.slots.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 2, maxBarThickness: 10 }] },
+    data: { labels, datasets: [
+      { type: 'bar', label: 'TTI trung bình', data: report.slots.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 2, maxBarThickness: 10, order: 2 },
+      // null (không phải 0) cho khung không có dữ liệu → không vẽ điểm giả
+      { type: 'line', label: 'TTI cao nhất', data: report.slots.map(h => h.count > 0 ? h.maxTti : null), borderColor: '#ef4444', backgroundColor: '#ef4444',
+        borderWidth: 1.5, pointRadius: 2.5, pointHoverRadius: 4, showLine: false, order: 1 },
+    ] },
     options: {
       responsive: true, maintainAspectRatio: false,
-      plugins: { legend: { display: false } },
+      plugins: {
+        legend: { display: true, labels: { color: txt, boxWidth: 12, font: { size: 10 } } },
+        tooltip: { callbacks: { afterBody: items => { const h = report.slots[items[0].dataIndex]; return h && h.count ? `${h.count} lượt quét` : ''; } } },
+      },
       scales: {
         x: { ticks: { color: txt, maxRotation: 0, autoSkip: true, maxTicksLimit: 12, font: { size: 10 } }, grid: { display: false } },
         y: { beginAtZero: true, ticks: { color: txt, font: { size: 10 } }, grid: { color: grid } },
@@ -1339,6 +1386,7 @@ document.getElementById('fcLayerRoutes').addEventListener('change', e => {
   // "🕐 Xem theo thời điểm".
   _fcPollTimer = setInterval(loadFcLatest, 60000);
   fcHsDefaultDates();
+  fcHsInitLevels();
 
   const themeBtn = document.getElementById('btnTheme');
   if (themeBtn) themeBtn.addEventListener('click', renderFcLegend);

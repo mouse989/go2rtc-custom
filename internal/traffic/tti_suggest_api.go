@@ -54,13 +54,14 @@ func handleTtiSuggestHotspots(w http.ResponseWriter, r *http.Request) {
 	minScans, _ := strconv.Atoi(q.Get("minScans"))
 	minCongestedCount, _ := strconv.Atoi(q.Get("minOccurrences"))
 	gridRadiusM, _ := strconv.ParseFloat(q.Get("gridRadiusM"), 64)
-	limit, _ := strconv.Atoi(q.Get("limit"))
+	limit := parseHotspotLimit(q.Get("limit"))
 	var wardIDs []string
 	if v := q.Get("wards"); v != "" {
 		wardIDs = strings.Split(v, ",")
 	}
 
-	report, err := computeHotspots(from, to, minTTI, minScans, minCongestedCount, gridRadiusM, limit, wardIDs)
+	report, err := computeHotspotsOpts(hotspotOpts{from: from, to: to, minTTI: minTTI, minScans: minScans, minCongestedCount: minCongestedCount,
+		gridRadiusM: gridRadiusM, limit: limit, wardIDs: wardIDs, withSections: q.Get("segments") == "1"})
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -108,4 +109,14 @@ func handleTtiSuggestHotspotTimeline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, tl)
+}
+
+// parseHotspotLimit reads ?limit=: a number, or "all" (no cap — list every
+// matching group); empty/invalid → 0 (the default).
+func parseHotspotLimit(v string) int {
+	if strings.EqualFold(strings.TrimSpace(v), "all") {
+		return hotspotLimitAll
+	}
+	n, _ := strconv.Atoi(v)
+	return n
 }
