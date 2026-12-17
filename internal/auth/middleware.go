@@ -598,3 +598,11 @@ func respondUnauthorized(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusUnauthorized)
 	_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 }
+
+// ContextWithUser returns ctx carrying u as the authenticated user, exactly as
+// the auth middleware does. Intended for other packages' handler tests; it
+// bypasses nothing in the HTTP stack (the middleware still decides who gets a
+// user in a real request).
+func ContextWithUser(ctx context.Context, u *User) context.Context {
+	return context.WithValue(ctx, userContextKey, u)
+}

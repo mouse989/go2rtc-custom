@@ -31,9 +31,19 @@ import (
 )
 
 const (
-	trafficLiveCacheTTL    = 90 * time.Second // vendor: tiles refresh ~120s; stay under that
+	// VietMap's integration guide: source data updates every ~120s and clients
+	// should not re-fetch a tile more often than that (the CDN's own max-age,
+	// 13–59s in practice, is shorter and must not drive our upstream rate).
+	trafficLiveCacheTTL    = 120 * time.Second
 	trafficLiveCacheMaxAge = 10 * time.Minute // sweep entries untouched longer than this
 )
+
+// LiveTrafficCredentials returns the upstream base URL and the server-side
+// API key for other server packages (the tile survey/collector) — never
+// expose either to a client.
+func LiveTrafficCredentials() (baseURL, apiKey string) {
+	return trafficLiveUpstreamBase, GetSettings().VietmapLiveTrafficAPIKey
+}
 
 // trafficLiveUpstreamBase is a var (not const) so tests can point it at an
 // httptest.Server instead of the real upstream.
@@ -230,7 +240,7 @@ func fetchTrafficLiveTile(z, x, y int, apiKey string, prev *trafficLiveCacheEntr
 	now := time.Now()
 	ttl := trafficLiveCacheTTL
 	if cc := resp.Header.Get("Cache-Control"); cc != "" {
-		if d, ok := parseMaxAge(cc); ok && d > 0 && d < ttl {
+		if d, ok := parseMaxAge(cc); ok && d > ttl { // a longer upstream max-age is honoured; a shorter one is not
 			ttl = d
 		}
 	}

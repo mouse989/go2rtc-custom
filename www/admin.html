@@ -327,6 +327,25 @@ tr:hover td { background:var(--surface2); }
                 của dữ liệu trước khi thiết kế việc lưu lịch sử. Cần lưu khóa ở trên trước.
               </p>
             </div>
+            <div style="margin-top:.6rem;padding-top:.6rem;border-top:1px dashed var(--border)" id="jtSurveyBox">
+              <div style="font-size:.8rem;font-weight:600;margin-bottom:.35rem">📡 Đo quét tile theo ranh 168 phường/xã (chuẩn bị lưu lịch sử)</div>
+              <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="jtCover()">📐 Đếm tile cần quét</button>
+                <label style="font-size:.76rem">Zoom <select id="jtZoom" style="font-size:.78rem"><option>14</option><option>15</option><option selected>16</option><option>17</option></select></label>
+                <label style="font-size:.76rem">Mẫu <input type="number" id="jtSample" value="100" min="10" max="400" style="width:62px;font-size:.78rem"></label>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="jtStart('compare')">🔬 So sánh chi tiết các zoom</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="jtStart('full')">🌆 Quét toàn thành phố</button>
+                <button type="button" class="btn btn-danger btn-sm" id="jtStopBtn" style="display:none" onclick="jtAbort()">⏹ Dừng</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="jtDlBtn" style="display:none" onclick="jtDownload()">⬇ Tải kết quả (.zip)</button>
+              </div>
+              <div id="jtProgress" style="font-size:.76rem;color:var(--text-muted);margin-top:.35rem"></div>
+              <div id="jtResult" style="font-size:.76rem;margin-top:.35rem;overflow-wrap:anywhere;line-height:1.6"></div>
+              <p style="font-size:.73rem;color:var(--text-muted);margin:.3rem 0 0">
+                <b>Đếm tile</b> chỉ tính từ ranh phường/xã đã nhập (không gọi VietMap). <b>So sánh</b> lấy ngẫu nhiên N tile ở zoom đã chọn rồi tải
+                thêm tile cha và 4 tile con để xem zoom nào đủ chi tiết đường. <b>Quét toàn thành phố</b> tải mọi tile một lần để đo thời gian một vòng,
+                dung lượng và tỷ lệ ùn — gọi VietMap hàng chục nghìn lần, chỉ chạy khi đã báo trước với VietMap. Tự dừng nếu gặp 401/403/429.
+              </p>
+            </div>
           </div>
           <div>
             <label style="font-size:.8rem;font-weight:600;display:block;margin-bottom:.35rem">Snapshot Refresh Interval (giây)</label>
@@ -3554,6 +3573,92 @@ async function downloadLiveTrafficSamples() {
   } catch (e) {
     st.textContent = '✗ ' + e.message;
   }
+}
+
+
+// ── Đo quét tile theo ranh phường/xã ────────────────────────────────
+let _jtTimer = null;
+const jtNum = (n, d = 0) => Number(n || 0).toLocaleString('vi-VN', { maximumFractionDigits: d });
+
+async function jtCover() {
+  const out = document.getElementById('jtResult');
+  out.textContent = 'Đang tính…';
+  try {
+    const c = await apiFetch('/api/jamtiles/cover');
+    out.innerHTML = `<div style="color:var(--text-muted)">${c.wards} phường/xã đã nhập — số tile cần phủ ranh (chưa gọi VietMap):</div>` +
+      c.rows.map(r => `<div>Zoom <b>${r.zoom}</b>: <b>${jtNum(r.tiles)}</b> tile · ${jtNum(r.requestsPerDay5min)} lượt gọi/ngày (5 phút/lần) · ${jtNum(r.requestsPerDay2min)} (2 phút/lần)</div>`).join('');
+  } catch (e) { out.textContent = '✗ ' + e.message; }
+}
+
+async function jtStart(mode) {
+  const zoom = document.getElementById('jtZoom').value;
+  const sample = document.getElementById('jtSample').value;
+  let qs = `mode=${mode}&zoom=${zoom}&sample=${encodeURIComponent(sample)}`;
+  if (mode === 'full') {
+    let n = '?';
+    try { n = jtNum((await apiFetch('/api/jamtiles/cover?zooms=' + zoom)).rows[0].tiles); } catch (e) { toast('Không đếm được tile: ' + e.message, 'error'); return; }
+    if (!confirm(`Quét TOÀN thành phố ở zoom ${zoom}: khoảng ${n} yêu cầu tới VietMap (một lần).\nChỉ làm khi đã báo trước với VietMap. Tiếp tục?`)) return;
+    qs += '&confirm=full';
+  } else if (!confirm(`So sánh zoom quanh ${zoom} với ${sample} tile mẫu (khoảng ${jtNum(sample * 7)} yêu cầu). Tiếp tục?`)) return;
+  try {
+    await apiFetch('/api/jamtiles/survey?' + qs, { method: 'POST' });
+    jtPoll();
+  } catch (e) { toast('✗ ' + e.message, 'error'); }
+}
+
+async function jtAbort() {
+  try { await apiFetch('/api/jamtiles/survey', { method: 'DELETE' }); } catch (e) { /* ignore */ }
+  jtPoll();
+}
+
+function jtRenderSummary(v) {
+  const s = v.summary || {};
+  const km = k => jtNum((s.lenKm || {})[k], 1);
+  let h = `<div><b>${v.mode === 'full' ? 'Quét toàn thành phố' : 'So sánh zoom'}</b> (zoom ${v.zoom}): ${jtNum(s.fetched)}/${jtNum(s.tiles)} tile · ${jtNum(s.elapsedSec, 0)} giây · ${jtNum(s.reqPerSec, 1)} yêu cầu/giây</div>`;
+  h += `<div>HTTP: ${Object.entries(s.statusCount || {}).map(([k, n]) => `${k}×${jtNum(n)}`).join(', ') || '—'} · tile trống: <b>${jtNum(s.emptyTiles)}</b> · lỗi: ${jtNum(s.errors)}</div>`;
+  h += `<div>Chiều dài đường trong tile: 🟢 ${km('1')} km · 🟡 ${km('2')} km · 🔴 ${km('4')} km · 🟤 ${km('5')} km</div>`;
+  h += `<div>Tile: p50 ${jtNum(s.wireP50)} B / p95 ${jtNum(s.wireP95)} B (gzip) · chỉ phần không xanh sau nén: p50 ${jtNum(s.nonGreenGzP50)} B / p95 ${jtNum(s.nonGreenGzP95)} B, tổng ${jtNum((s.nonGreenGzBytes || 0) / 1e6, 2)} MB</div>`;
+  h += `<div>class thấy: ${(s.classesSeen || []).join(', ') || '—'} · oneway thấy: ${(s.onewaysSeen || []).join(', ') || '—'} · tuổi dữ liệu tối đa: ${jtNum(s.maxTileAgeSec)} giây</div>`;
+  if (s.projection) {
+    const p = s.projection;
+    h += `<div style="margin-top:.2rem">📈 Dự báo lưu mỗi 5 phút: ${jtNum(p.requestsPerDay5min)} lượt gọi/ngày · <b>${jtNum(p.gbPerDay5min, 2)} GB/ngày</b> · 90 ngày ≈ <b>${jtNum(p.gb90days, 0)} GB</b>. ` +
+      `Một vòng quét mất <b>${jtNum(p.cycleSecondsNow, 0)} giây</b> ${p.cycleSecondsNow > 300 ? '<span style="color:var(--danger,#dc2626)">— KHÔNG kịp chu kỳ 5 phút ở mức song song này</span>' : '(kịp chu kỳ 5 phút)'}.</div>`;
+  }
+  if ((s.compare || []).length) {
+    h += '<div style="margin-top:.2rem">🔬 Độ chi tiết đường trên cùng một diện tích (trung bình mỗi ô mẫu):</div>' + s.compare.map(c =>
+      `<div>Zoom <b>${c.zoom}</b>: ${jtNum(c.meanTotalM)} m đường (${jtNum(c.pctOfDeepestTotal, 0)}% so với zoom sâu nhất) · đoạn vàng/đỏ ${jtNum(c.meanNonGreenM)} m · ≈ ${jtNum(c.meanWireBytesPerFootprint)} B/ô</div>`).join('');
+  }
+  return h;
+}
+
+async function jtPoll() {
+  const prog = document.getElementById('jtProgress');
+  const out = document.getElementById('jtResult');
+  let v;
+  try { v = await apiFetch('/api/jamtiles/survey'); } catch (e) { prog.textContent = '✗ ' + e.message; return; }
+  if (_jtTimer) { clearTimeout(_jtTimer); _jtTimer = null; }
+  const running = v.state === 'running';
+  document.getElementById('jtStopBtn').style.display = running ? '' : 'none';
+  document.getElementById('jtDlBtn').style.display = (v.state && v.state !== 'idle' && !running) ? '' : 'none';
+  if (v.state === 'idle') { prog.textContent = ''; return; }
+  const pct = v.total ? Math.round(100 * v.done / v.total) : 0;
+  prog.innerHTML = running ? `⏳ Đang chạy: ${jtNum(v.done)}/${jtNum(v.total)} (${pct}%)…` :
+    `${v.state === 'done' ? '✓ Xong' : v.state === 'aborted' ? '⏹ Đã dừng' : '✗ Lỗi'}${v.error ? ' — ' + escHtml(v.error) : ''} · lưu tại <code>${escHtml(v.dir || '')}</code>`;
+  out.innerHTML = jtRenderSummary(v);
+  if (running) _jtTimer = setTimeout(jtPoll, 2000);
+}
+
+async function jtDownload() {
+  try {
+    const res = await fetch('/api/jamtiles/survey?download=1', { headers: { 'Authorization': 'Bearer ' + (getToken() || '') } });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = ((res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/) || [])[1] || 'jamtiles-survey.zip';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { toast('✗ ' + e.message, 'error'); }
 }
 
 // clearLiveTrafficKey explicitly blanks the VietMap Live Traffic API key.

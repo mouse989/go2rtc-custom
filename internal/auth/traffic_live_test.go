@@ -395,3 +395,19 @@ func TestTrafficLiveSamplesAdminOnlyAndNeverLeaksKey(t *testing.T) {
 		t.Errorf("bad tile: %d", w.Code)
 	}
 }
+
+// VietMap's guide: don't re-fetch a tile more often than every ~120s. The
+// CDN's own max-age is shorter (13–59s seen) and must not shorten our cache.
+func TestTrafficLiveCacheTTLIgnoresShorterUpstreamMaxAge(t *testing.T) {
+	withTrafficLiveUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=13, s-maxage=13")
+		_, _ = w.Write([]byte("x"))
+	})
+	e, status, err := fetchTrafficLiveTile(14, 1, 1, "k", nil)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("fetch: %v %d", err, status)
+	}
+	if left := time.Until(e.expiresAt); left < 115*time.Second {
+		t.Errorf("cache lifetime = %v, want ≈120s regardless of upstream max-age=13", left)
+	}
+}

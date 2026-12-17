@@ -1,0 +1,702 @@
+package jamtiles
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/csv"
+	"encoding/json"
+	"fmt"
+	"math/rand"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/AlexxIT/go2rtc/internal/app"
+	"github.com/AlexxIT/go2rtc/internal/auth"
+	"github.com/AlexxIT/go2rtc/internal/traffic"
+)
+
+const (
+	maxConcurrency     = 32
+	defaultConcurrency = 12
+	maxSample          = 400
+	abortAfterBadCodes = 3 // 401/403/429 seen this many times → stop at once
+	maxSurveyRuns      = 10
+)
+
+// Summary is the survey result shown in the admin page and saved as summary.json.
+type Summary struct {
+	Mode        string             `json:"mode"`
+	Zoom        int                `json:"zoom"`
+	Tiles       int                `json:"tiles"` // planned
+	Fetched     int                `json:"fetched"`
+	StatusCount map[string]int     `json:"statusCount"`
+	Errors      int                `json:"errors"`
+	EmptyTiles  int                `json:"emptyTiles"` // HTTP 200 without a single feature
+	LenKm       map[string]float64 `json:"lenKm"`      // by state, all tiles (clipped, no double counting)
+	WireBytes   int64              `json:"wireBytes"`
+	Decoded     int64              `json:"decodedBytes"`
+	NonGreenGz  int64              `json:"nonGreenGzBytes"`
+	WireP50     int                `json:"wireP50"`
+	WireP95     int                `json:"wireP95"`
+	NGP50       int                `json:"nonGreenGzP50"`
+	NGP95       int                `json:"nonGreenGzP95"`
+	ElapsedSec  float64            `json:"elapsedSec"`
+	ReqPerSec   float64            `json:"reqPerSec"`
+	Classes     []int              `json:"classesSeen"`
+	Oneways     []int              `json:"onewaysSeen"`
+	MaxTileAge  int                `json:"maxTileAgeSec"`
+	// Projection: what a 5-minute (288/day) non-green-only history would cost,
+	// assuming the NonGreen bytes per tile measured here (plus ~16 B/tile of row overhead).
+	Projection *Projection `json:"projection,omitempty"`
+	// Compare mode only.
+	Compare []ZoomCompare `json:"compare,omitempty"`
+}
+
+type Projection struct {
+	RequestsPerDay5Min int64   `json:"requestsPerDay5min"`
+	GBPerDay5Min       float64 `json:"gbPerDay5min"`
+	GB90Days           float64 `json:"gb90days"`
+	CycleSecondsNow    float64 `json:"cycleSecondsNow"` // wall time of THIS run for one full pass
+}
+
+// ZoomCompare: mean over the sampled footprints of the road length each zoom
+// shows over the same ground.
+type ZoomCompare struct {
+	Zoom        int     `json:"zoom"`
+	MeanTotalM  float64 `json:"meanTotalM"`
+	MeanJamM    float64 `json:"meanNonGreenM"`
+	MeanWire    float64 `json:"meanWireBytesPerFootprint"`
+	PctOfDeepst float64 `json:"pctOfDeepestTotal"`
+}
+
+// JobView is the JSON shape of a survey job.
+type JobView struct {
+	ID          string  `json:"id"`
+	Mode        string  `json:"mode"`
+	Zoom        int     `json:"zoom"`
+	Concurrency int     `json:"concurrency"`
+	State       string  `json:"state"` // running | done | aborted | failed
+	Total       int     `json:"total"`
+	Done        int     `json:"done"`
+	Err         string  `json:"error,omitempty"`
+	Dir         string  `json:"dir"`
+	Started     string  `json:"started"`
+	Summary     Summary `json:"summary"`
+}
+
+// Job is the (single) running or last survey.
+type Job struct {
+	mu sync.Mutex
+	JobView
+	cancel context.CancelFunc
+}
+
+var (
+	jobMu   sync.Mutex
+	current *Job
+
+	// wardsProvider is a var so tests can supply polygons.
+	wardsProvider = traffic.WardPolygons
+)
+
+func surveyRoot() string {
+	if app.ConfigPath != "" {
+		return filepath.Join(filepath.Dir(app.ConfigPath), "jamtiles_survey")
+	}
+	return "jamtiles_survey"
+}
+
+func (j *Job) snapshot() JobView {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	v := j.JobView
+	// Summary maps/slices are only appended to under acc.mu — copy the maps so
+	// the JSON encoder never races with a worker.
+	v.Summary.StatusCount = copyMapInt(v.Summary.StatusCount)
+	v.Summary.LenKm = copyMapF(v.Summary.LenKm)
+	return v
+}
+
+func copyMapInt(m map[string]int) map[string]int {
+	if m == nil {
+		return nil
+	}
+	o := make(map[string]int, len(m))
+	for k, v := range m {
+		o[k] = v
+	}
+	return o
+}
+
+func copyMapF(m map[string]float64) map[string]float64 {
+	if m == nil {
+		return nil
+	}
+	o := make(map[string]float64, len(m))
+	for k, v := range m {
+		o[k] = v
+	}
+	return o
+}
+
+func pct(sorted []int, p float64) int {
+	if len(sorted) == 0 {
+		return 0
+	}
+	i := int(float64(len(sorted)-1) * p)
+	return sorted[i]
+}
+
+// plannedTiles: the zoom-z tiles that intersect any imported ward.
+func plannedTiles(z int) ([]Tile, int) {
+	wards := wardsProvider()
+	set := map[Tile]struct{}{}
+	for _, w := range wards {
+		for t := range CoverTiles(w.Rings, z) {
+			set[t] = struct{}{}
+		}
+	}
+	tiles := make([]Tile, 0, len(set))
+	for t := range set {
+		tiles = append(tiles, t)
+	}
+	sort.Slice(tiles, func(i, k int) bool {
+		if tiles[i].Y != tiles[k].Y {
+			return tiles[i].Y < tiles[k].Y
+		}
+		return tiles[i].X < tiles[k].X
+	})
+	return tiles, len(wards)
+}
+
+type accumulator struct {
+	mu       *sync.Mutex // the job's own mutex: Summary is read by status polls
+	sum      *Summary
+	wires    []int
+	ngs      []int
+	classes  map[int]bool
+	oneways  map[int]bool
+	csvRows  [][]string
+	badCodes int32
+}
+
+func newAcc(j *Job) *accumulator {
+	j.mu.Lock()
+	j.Summary.StatusCount = map[string]int{}
+	j.Summary.LenKm = map[string]float64{}
+	j.mu.Unlock()
+	return &accumulator{mu: &j.mu, sum: &j.Summary, classes: map[int]bool{}, oneways: map[int]bool{}}
+}
+
+func (a *accumulator) add(m Measure) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.sum
+	s.Fetched++
+	key := strconv.Itoa(m.Status)
+	if m.Status == 0 {
+		key = "error"
+	}
+	s.StatusCount[key]++
+	if m.Err != "" {
+		s.Errors++
+	}
+	if m.Status == http.StatusOK && m.Err == "" {
+		if m.Features == 0 {
+			s.EmptyTiles++
+		}
+		for st, l := range m.LenM {
+			if l > 0 {
+				s.LenKm[strconv.Itoa(st)] += l / 1000
+			}
+		}
+		s.WireBytes += int64(m.WireBytes)
+		s.Decoded += int64(m.DecodedBytes)
+		s.NonGreenGz += int64(m.NonGreenGz)
+		a.wires = append(a.wires, m.WireBytes)
+		a.ngs = append(a.ngs, m.NonGreenGz)
+		for c := range m.Classes {
+			a.classes[c] = true
+		}
+		for c := range m.Oneways {
+			a.oneways[c] = true
+		}
+		if m.TileAgeSec > s.MaxTileAge {
+			s.MaxTileAge = m.TileAgeSec
+		}
+	}
+	a.csvRows = append(a.csvRows, []string{
+		fmt.Sprintf("%d/%d/%d", m.Tile.Z, m.Tile.X, m.Tile.Y), strconv.Itoa(m.Status), strconv.Itoa(m.WireBytes), strconv.Itoa(m.DecodedBytes),
+		strconv.Itoa(m.Features), fmt.Sprintf("%.0f", m.LenM[1]), fmt.Sprintf("%.0f", m.LenM[2]), fmt.Sprintf("%.0f", m.LenM[4]), fmt.Sprintf("%.0f", m.LenM[5]),
+		strconv.Itoa(m.NonGreenGz), strconv.Itoa(m.TileAgeSec), m.Err,
+	})
+}
+
+func (a *accumulator) finish(elapsed time.Duration) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	s := a.sum
+	sort.Ints(a.wires)
+	sort.Ints(a.ngs)
+	s.WireP50, s.WireP95 = pct(a.wires, .5), pct(a.wires, .95)
+	s.NGP50, s.NGP95 = pct(a.ngs, .5), pct(a.ngs, .95)
+	for c := range a.classes {
+		s.Classes = append(s.Classes, c)
+	}
+	for c := range a.oneways {
+		s.Oneways = append(s.Oneways, c)
+	}
+	sort.Ints(s.Classes)
+	sort.Ints(s.Oneways)
+	s.ElapsedSec = elapsed.Seconds()
+	if s.ElapsedSec > 0 {
+		s.ReqPerSec = float64(s.Fetched) / s.ElapsedSec
+	}
+}
+
+func (a *accumulator) trackAuthLimit(f fetched, abort func(string)) {
+	if f.AuthOrLimit && atomic.AddInt32(&a.badCodes, 1) >= abortAfterBadCodes {
+		abort(fmt.Sprintf("dừng: VietMap trả HTTP %d nhiều lần (401 = khóa, 403 = IP chưa được cấp quyền, 429 = bị giới hạn tốc độ)", f.Status))
+	}
+}
+
+func runWorkers(ctx context.Context, n, conc int, do func(i int)) {
+	idx := int32(-1)
+	var wg sync.WaitGroup
+	for w := 0; w < conc; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for ctx.Err() == nil {
+				i := int(atomic.AddInt32(&idx, 1))
+				if i >= n {
+					return
+				}
+				do(i)
+			}
+		}()
+	}
+	wg.Wait()
+}
+
+func startSurvey(mode string, zoom, conc, sample int) (*JobView, error) {
+	jobMu.Lock()
+	defer jobMu.Unlock()
+	if current != nil {
+		current.mu.Lock()
+		running := current.State == "running"
+		current.mu.Unlock()
+		if running {
+			return nil, fmt.Errorf("đang có một lần đo chạy — chờ xong hoặc bấm Dừng")
+		}
+	}
+	if _, key := creds(); key == "" {
+		return nil, fmt.Errorf("chưa cấu hình VietMap Live Traffic API Key")
+	}
+	if conc <= 0 {
+		conc = defaultConcurrency
+	}
+	if conc > maxConcurrency {
+		conc = maxConcurrency
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	name := time.Now().Format("20060102-150405")
+	dir := filepath.Join(surveyRoot(), name)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		cancel()
+		return nil, err
+	}
+	absDir, _ := filepath.Abs(dir)
+	j := &Job{JobView: JobView{ID: name, Mode: mode, Zoom: zoom, Concurrency: conc, State: "running", Dir: absDir, Started: time.Now().Format(time.RFC3339)}, cancel: cancel}
+	j.Summary.Mode, j.Summary.Zoom = mode, zoom
+	current = j
+	pruneRuns()
+	switch mode {
+	case "full":
+		tiles, _ := plannedTiles(zoom)
+		if len(tiles) == 0 {
+			cancel()
+			j.State, j.Err = "failed", "chưa có ranh phường/xã (nhập KML ở trang Gợi ý tuyến TTI)"
+			v := j.snapshot()
+			return &v, nil
+		}
+		j.Total, j.Summary.Tiles = len(tiles), len(tiles)
+		go runFull(ctx, j, tiles)
+	case "compare":
+		tiles, _ := plannedTiles(zoom)
+		if len(tiles) == 0 {
+			cancel()
+			j.State, j.Err = "failed", "chưa có ranh phường/xã (nhập KML ở trang Gợi ý tuyến TTI)"
+			v := j.snapshot()
+			return &v, nil
+		}
+		if sample <= 0 || sample > maxSample {
+			sample = 100
+		}
+		if sample > len(tiles) {
+			sample = len(tiles)
+		}
+		rand.Shuffle(len(tiles), func(a, b int) { tiles[a], tiles[b] = tiles[b], tiles[a] })
+		j.Total, j.Summary.Tiles = sample, sample
+		go runCompare(ctx, j, tiles[:sample])
+	default:
+		cancel()
+		return nil, fmt.Errorf("mode không hợp lệ")
+	}
+	v := j.snapshot()
+	return &v, nil
+}
+
+func (j *Job) finish(acc *accumulator, started time.Time, extra func(*Summary)) {
+	acc.finish(time.Since(started))
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if extra != nil {
+		extra(&j.Summary)
+	}
+	if j.State == "running" {
+		j.State = "done"
+	}
+	b, _ := json.MarshalIndent(j.Summary, "", "  ")
+	_ = os.WriteFile(filepath.Join(j.Dir, "summary.json"), b, 0o644)
+}
+
+func (j *Job) abort(msg string) {
+	j.mu.Lock()
+	if j.State == "running" {
+		j.State, j.Err = "aborted", msg
+	}
+	c := j.cancel
+	j.mu.Unlock()
+	if c != nil {
+		c()
+	}
+}
+
+func writeCSV(path string, header []string, rows [][]string) {
+	var buf bytes.Buffer
+	w := csv.NewWriter(&buf)
+	_ = w.Write(header)
+	_ = w.WriteAll(rows)
+	_ = os.WriteFile(path, buf.Bytes(), 0o644)
+}
+
+var csvHeader = []string{"tile", "status", "wire_bytes", "decoded_bytes", "features", "len_m_state1", "len_m_state2", "len_m_state4", "len_m_state5", "nongreen_gz_bytes", "tile_age_s", "error"}
+
+func runFull(ctx context.Context, j *Job, tiles []Tile) {
+	started := time.Now()
+	acc := newAcc(j)
+	runWorkers(ctx, len(tiles), j.Concurrency, func(i int) {
+		f := fetchTile(tiles[i])
+		acc.add(measureBody(tiles[i], f))
+		acc.trackAuthLimit(f, j.abort)
+		j.mu.Lock()
+		j.Done++
+		j.mu.Unlock()
+	})
+	sort.Slice(acc.csvRows, func(a, b int) bool { return acc.csvRows[a][0] < acc.csvRows[b][0] })
+	writeCSV(filepath.Join(j.Dir, "tiles.csv"), csvHeader, acc.csvRows)
+	j.finish(acc, started, func(s *Summary) {
+		s.Projection = &Projection{
+			RequestsPerDay5Min: int64(s.Tiles) * 288,
+			GBPerDay5Min:       float64(s.NonGreenGz+int64(s.Fetched)*16) * 288 / 1e9,
+			CycleSecondsNow:    s.ElapsedSec,
+		}
+		s.Projection.GB90Days = s.Projection.GBPerDay5Min * 90
+	})
+}
+
+func runCompare(ctx context.Context, j *Job, samples []Tile) {
+	started := time.Now()
+	acc := newAcc(j)
+	type key = Tile
+	var cacheMu sync.Mutex
+	cache := map[key]fetched{}
+	get := func(t Tile) fetched {
+		cacheMu.Lock()
+		f, ok := cache[t]
+		cacheMu.Unlock()
+		if ok {
+			return f
+		}
+		f = fetchTile(t)
+		acc.trackAuthLimit(f, j.abort)
+		cacheMu.Lock()
+		cache[t] = f
+		cacheMu.Unlock()
+		return f
+	}
+	zooms := []int{j.Zoom - 2, j.Zoom - 1, j.Zoom, j.Zoom + 1}
+	var cmpMu sync.Mutex
+	total := map[int]float64{}
+	jam := map[int]float64{}
+	wire := map[int]float64{}
+	var rows [][]string
+	runWorkers(ctx, len(samples), j.Concurrency, func(i int) {
+		t := samples[i]
+		per := map[int][3]float64{} // zoom → total, jam, wire
+		self := get(t)
+		acc.add(measureBody(t, self)) // the target-zoom tile itself feeds the usual stats
+		for _, z := range zooms {
+			var tl, jl, w float64
+			switch {
+			case z < j.Zoom:
+				anc := t.Ancestor(j.Zoom - z)
+				f := get(anc)
+				tl, jl = footprintLenM(anc, t, f)
+				w = float64(f.WireBytes) / float64(int(1)<<uint(2*(j.Zoom-z))) // an ancestor's bytes shared by 4^k footprints
+			case z == j.Zoom:
+				tl, jl = footprintLenM(t, t, self)
+				w = float64(self.WireBytes)
+			default:
+				for _, c := range t.Children() {
+					f := get(c)
+					a, b := footprintLenM(c, c, f)
+					tl, jl, w = tl+a, jl+b, w+float64(f.WireBytes)
+				}
+			}
+			per[z] = [3]float64{tl, jl, w}
+		}
+		cmpMu.Lock()
+		for z, v := range per {
+			total[z] += v[0]
+			jam[z] += v[1]
+			wire[z] += v[2]
+		}
+		row := []string{fmt.Sprintf("%d/%d/%d", t.Z, t.X, t.Y)}
+		for _, z := range zooms {
+			row = append(row, fmt.Sprintf("%.0f", per[z][0]), fmt.Sprintf("%.0f", per[z][1]))
+		}
+		rows = append(rows, row)
+		cmpMu.Unlock()
+		j.mu.Lock()
+		j.Done++
+		j.mu.Unlock()
+	})
+	hdr := []string{"tile"}
+	for _, z := range zooms {
+		hdr = append(hdr, fmt.Sprintf("z%d_total_m", z), fmt.Sprintf("z%d_nongreen_m", z))
+	}
+	writeCSV(filepath.Join(j.Dir, "compare.csv"), hdr, rows)
+	sort.Slice(acc.csvRows, func(a, b int) bool { return acc.csvRows[a][0] < acc.csvRows[b][0] })
+	writeCSV(filepath.Join(j.Dir, "tiles.csv"), csvHeader, acc.csvRows)
+	n := float64(len(rows))
+	j.finish(acc, started, func(s *Summary) {
+		if n == 0 {
+			return
+		}
+		deepest := total[zooms[len(zooms)-1]] / n
+		for _, z := range zooms {
+			zc := ZoomCompare{Zoom: z, MeanTotalM: total[z] / n, MeanJamM: jam[z] / n, MeanWire: wire[z] / n}
+			if deepest > 0 {
+				zc.PctOfDeepst = 100 * zc.MeanTotalM / deepest
+			}
+			s.Compare = append(s.Compare, zc)
+		}
+	})
+}
+
+func pruneRuns() {
+	entries, err := os.ReadDir(surveyRoot())
+	if err != nil {
+		return
+	}
+	var names []string
+	for _, e := range entries {
+		if e.IsDir() {
+			names = append(names, e.Name())
+		}
+	}
+	sort.Strings(names)
+	for len(names) > maxSurveyRuns {
+		_ = os.RemoveAll(filepath.Join(surveyRoot(), names[0]))
+		names = names[1:]
+	}
+}
+
+// ── HTTP ─────────────────────────────────────────────────────────────────
+
+func requireAdmin(w http.ResponseWriter, r *http.Request) bool {
+	u, ok := auth.UserFromContext(r.Context())
+	if !ok || u.Role != auth.RoleAdmin {
+		http.Error(w, "admin only", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+var (
+	coverMu    sync.Mutex
+	coverCache = map[string]any{}
+)
+
+// GET /api/jamtiles/cover?zooms=14,15,16,17 — how many tiles the imported
+// ward outlines need at each zoom (no VietMap request is made).
+func handleCover(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	wards := wardsProvider()
+	if len(wards) == 0 {
+		http.Error(w, "chưa có ranh phường/xã — nhập KML ở trang Gợi ý tuyến TTI", http.StatusConflict)
+		return
+	}
+	zooms := []int{14, 15, 16, 17}
+	if v := r.URL.Query().Get("zooms"); v != "" {
+		zooms = nil
+		for _, p := range strings.Split(v, ",") {
+			z, err := strconv.Atoi(strings.TrimSpace(p))
+			if err != nil || z < 10 || z > 17 {
+				http.Error(w, "zoom phải từ 10 đến 17", http.StatusBadRequest)
+				return
+			}
+			zooms = append(zooms, z)
+		}
+	}
+	type row struct {
+		Zoom               int   `json:"zoom"`
+		Tiles              int   `json:"tiles"`
+		RequestsPerDay5Min int64 `json:"requestsPerDay5min"`
+		RequestsPerDay2Min int64 `json:"requestsPerDay2min"`
+	}
+	out := struct {
+		Wards int   `json:"wards"`
+		Rows  []row `json:"rows"`
+	}{Wards: len(wards)}
+	for _, z := range zooms {
+		ck := fmt.Sprintf("%d|%d", len(wards), z)
+		coverMu.Lock()
+		cached, ok := coverCache[ck]
+		coverMu.Unlock()
+		var n int
+		if ok {
+			n = cached.(int)
+		} else {
+			tiles, _ := plannedTiles(z)
+			n = len(tiles)
+			coverMu.Lock()
+			coverCache[ck] = n
+			coverMu.Unlock()
+		}
+		out.Rows = append(out.Rows, row{z, n, int64(n) * 288, int64(n) * 720})
+	}
+	writeJSON(w, out)
+}
+
+// /api/jamtiles/survey — POST start, GET status (?download=1: zip of the last
+// run), DELETE abort.
+func handleSurvey(w http.ResponseWriter, r *http.Request) {
+	if !requireAdmin(w, r) {
+		return
+	}
+	switch r.Method {
+	case http.MethodPost:
+		q := r.URL.Query()
+		mode := q.Get("mode")
+		zoom, _ := strconv.Atoi(q.Get("zoom"))
+		if zoom == 0 {
+			zoom = 16
+		}
+		lo, hi := 10, 17
+		if mode == "compare" { // needs zoom-2 .. zoom+1 inside 10..17
+			lo, hi = 12, 16
+		}
+		if zoom < lo || zoom > hi {
+			http.Error(w, fmt.Sprintf("zoom phải từ %d đến %d", lo, hi), http.StatusBadRequest)
+			return
+		}
+		conc, _ := strconv.Atoi(q.Get("concurrency"))
+		sample, _ := strconv.Atoi(q.Get("sample"))
+		if mode == "full" && q.Get("confirm") != "full" {
+			http.Error(w, "quét toàn thành phố cần confirm=full", http.StatusBadRequest)
+			return
+		}
+		j, err := startSurvey(mode, zoom, conc, sample)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusConflict)
+			return
+		}
+		writeJSON(w, j)
+	case http.MethodDelete:
+		jobMu.Lock()
+		j := current
+		jobMu.Unlock()
+		if j != nil {
+			j.abort("đã dừng theo yêu cầu")
+		}
+		w.WriteHeader(http.StatusNoContent)
+	case http.MethodGet:
+		jobMu.Lock()
+		j := current
+		jobMu.Unlock()
+		if r.URL.Query().Get("download") == "1" {
+			downloadLast(w)
+			return
+		}
+		if j == nil {
+			writeJSON(w, map[string]any{"state": "idle"})
+			return
+		}
+		writeJSON(w, j.snapshot())
+	default:
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	}
+}
+
+func downloadLast(w http.ResponseWriter) {
+	entries, err := os.ReadDir(surveyRoot())
+	var names []string
+	if err == nil {
+		for _, e := range entries {
+			if e.IsDir() {
+				names = append(names, e.Name())
+			}
+		}
+	}
+	if len(names) == 0 {
+		http.Error(w, "chưa có kết quả đo", http.StatusNotFound)
+		return
+	}
+	sort.Strings(names)
+	name := names[len(names)-1]
+	dir := filepath.Join(surveyRoot(), name)
+	files, _ := os.ReadDir(dir)
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	for _, f := range files {
+		if f.IsDir() {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, f.Name()))
+		if err != nil {
+			continue
+		}
+		fw, err := zw.Create(f.Name())
+		if err == nil {
+			_, _ = fw.Write(b)
+		}
+	}
+	_ = zw.Close()
+	w.Header().Set("Content-Type", "application/zip")
+	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="jamtiles-survey-%s.zip"`, name))
+	_, _ = w.Write(buf.Bytes())
+}
+
+// Init registers the admin endpoints.
+func Init() {
+	http.HandleFunc("/api/jamtiles/cover", handleCover)
+	http.HandleFunc("/api/jamtiles/survey", handleSurvey)
+}
