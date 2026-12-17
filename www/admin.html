@@ -119,6 +119,12 @@ tr:hover td { background:var(--surface2); }
   .cam-row input[type=checkbox] { width:18px !important; height:18px !important; }
   .table-wrap { overflow-x:auto; -webkit-overflow-scrolling:touch; }
 }
+
+/* Settings tab: use the whole content width — cards flow into as many columns as fit
+   (masonry-style, top-to-bottom per column) instead of one narrow left column. */
+#settingsSection { column-width: 480px; column-gap: 1rem; }
+#settingsSection > .card { max-width: none !important; width: 100%; margin: 0 0 1rem !important; break-inside: avoid; }
+@media (max-width: 700px) { #settingsSection { column-width: auto; column-count: 1; } }
 </style>
 </head>
 <body>
