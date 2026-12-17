@@ -477,3 +477,36 @@ func TestGisStatsEpisodesAndMinDuration(t *testing.T) {
 		t.Errorf(">=30 min must drop everything: %+v", f)
 	}
 }
+
+// "Tối thiểu (m)" is the SUM of the jam lines inside the feature, wherever they are: two jammed
+// stretches at opposite ends of a long segment, with free road between, are added together.
+func TestMinLenSumsDisjointJamPiecesInsideOneFeature(t *testing.T) {
+	setupHistory(t)
+	w := tileUnitsToLonLat(histTile, 0, 2048, 4096)
+	e := tileUnitsToLonLat(histTile, 4096, 2048, 4096)
+	layer := &gis.Layer{Name: "Tuyến dài"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	seg := &gis.Feature{LayerID: layer.ID, Label: "Đầu–cuối", Kind: gis.FeatureKindSegment, Line: [][2]float64{w, e}, RadiusM: 25}
+	if err := gis.CreateFeature(seg); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 17, 8, 0, 0, 0, vn)
+	two := map[int][]tLine{4: {{{0, 2048}, {512, 2048}}, {{3584, 2048}, {4096, 2048}}}} // ≈ 150 m at each end
+	writeFixture(t, []fixCycle{{at: base, obs: []fixObs{{histTile, true, two}}}})
+	run := func(minLen float64) FeatureStat {
+		rep, err := computeGisStats(StatParams{LayerID: layer.ID, From: base.Add(-time.Hour), To: base.Add(time.Hour), MinState: 4, MinLenM: minLen})
+		if err != nil || len(rep.Features) != 1 {
+			t.Fatalf("stats: %v", err)
+		}
+		return rep.Features[0]
+	}
+	f := run(250) // each end alone (~150 m) is below 250 m, together (~300 m) they are not
+	if f.Jammed != 1 || math.Abs(f.MaxLenM-300) > 20 {
+		t.Errorf("min 250 m: jammed=%d maxLen=%.1f, want jammed with ≈300 m (the two ends are added)", f.Jammed, f.MaxLenM)
+	}
+	if f = run(350); f.Jammed != 0 {
+		t.Errorf("min 350 m: jammed=%d, want 0", f.Jammed)
+	}
+}

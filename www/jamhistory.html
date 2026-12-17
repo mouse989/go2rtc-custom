@@ -202,7 +202,7 @@
           <option value="5">Chỉ đỏ sẫm (nghiêm trọng)</option>
         </select>
         <label>Tối thiểu (m)</label>
-        <input type="number" id="jhMinLen" value="30" min="1" step="10" style="width:80px" title="Chiều dài đoạn ùn nằm trong GIS tối thiểu để vòng đó được tính là 'ùn'">
+        <input type="number" id="jhMinLen" value="30" min="1" step="10" style="width:80px" title="Mỗi vòng, hệ thống CỘNG chiều dài mọi đoạn đường đang ùn (từ mức đã chọn trở lên) nằm trong điểm/tuyến/vùng GIS đó — kể cả các đoạn không liền nhau. Đạt từ số mét này trở lên thì vòng đó được tính là 'ùn'.">
         <label>Kéo dài tối thiểu</label>
         <select id="jhMinDur" title="Chỉ tính các đợt ùn liên tiếp qua nhiều lần lấy dữ liệu và kéo dài ít nhất bằng này. Đợt = các vòng liên tiếp đều ùn (≥ mức và ≥ số mét ở trên); một vòng không ùn hoặc không có dữ liệu sẽ cắt đợt.">
           <option value="0" selected>Không lọc</option>
