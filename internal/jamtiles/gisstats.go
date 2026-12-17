@@ -154,6 +154,29 @@ func segInsideCircle(ax, ay, bx, by, r float64) float64 {
 	return (t1 - t0) * math.Sqrt(a)
 }
 
+// segInsideLen: metres of the segment a→b (local metres) that lie inside the feature.
+func (f *featGeom) segInsideLen(ax, ay, bx, by float64) float64 {
+	if math.Max(ax, bx) < f.minX || math.Min(ax, bx) > f.maxX || math.Max(ay, by) < f.minY || math.Min(ay, by) > f.maxY {
+		return 0
+	}
+	if f.Kind == string(gis.FeatureKindPoint) {
+		return segInsideCircle(ax, ay, bx, by, f.RadiusM)
+	}
+	l := math.Hypot(bx-ax, by-ay)
+	n := int(math.Ceil(l / densifyStepM))
+	if n < 1 {
+		n = 1
+	}
+	var in float64
+	for k := 0; k < n; k++ {
+		u := (float64(k) + 0.5) / float64(n)
+		if f.insidePoint(ax+u*(bx-ax), ay+u*(by-ay)) {
+			in += l / float64(n)
+		}
+	}
+	return in
+}
+
 // lensInside returns the metres of each jam state of `pieces` (tile t) inside the feature.
 func (f *featGeom) lensInside(t Tile, pieces []GeomPiece) [6]float64 {
 	var out [6]float64
@@ -168,25 +191,7 @@ func (f *featGeom) lensInside(t Tile, pieces []GeomPiece) [6]float64 {
 			pts[i] = [2]float64{x, y}
 		}
 		for i := 0; i+1 < len(pts); i++ {
-			ax, ay, bx, by := pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1]
-			if math.Max(ax, bx) < f.minX || math.Min(ax, bx) > f.maxX || math.Max(ay, by) < f.minY || math.Min(ay, by) > f.maxY {
-				continue
-			}
-			if f.Kind == string(gis.FeatureKindPoint) {
-				out[pc.State] += segInsideCircle(ax-0, ay-0, bx-0, by-0, f.RadiusM)
-				continue
-			}
-			l := math.Hypot(bx-ax, by-ay)
-			n := int(math.Ceil(l / densifyStepM))
-			if n < 1 {
-				n = 1
-			}
-			for k := 0; k < n; k++ {
-				u := (float64(k) + 0.5) / float64(n)
-				if f.insidePoint(ax+u*(bx-ax), ay+u*(by-ay)) {
-					out[pc.State] += l / float64(n)
-				}
-			}
+			out[pc.State] += f.segInsideLen(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1])
 		}
 	}
 	return out
@@ -202,6 +207,12 @@ type StatParams struct {
 	MinLenM  float64 // metres of such lines inside the feature for a cycle to count
 	Zoom     int     // 0 = auto
 	OnlyFeat string  // restrict to one feature ID
+	// MinDurMin > 0: only "episodes" (runs of consecutive jammed cycles) lasting at least this
+	// many minutes count as jammed; shorter ones are ignored everywhere (rate, slots, days, lines).
+	MinDurMin float64
+	// LenMode: "sum" (default) adds up every jam line inside the feature; "longest" takes only the
+	// longest connected jam stretch inside it (stretches that do not touch are NOT added).
+	LenMode string
 }
 
 // FeatureStat is one feature's result.
@@ -229,6 +240,27 @@ type FeatureStat struct {
 	// Timeline (only when a single feature was requested)
 	Slots []SlotStat `json:"slots,omitempty"`
 	Days  []DayStat  `json:"days,omitempty"`
+	// JamLines: the recorded jam (≥ MinState) inside the feature as short LineStrings with
+	// properties n (cycles jammed), n2/n4/n5 (cycles by state), s (worst state), last (unix).
+	// Episodes: runs of consecutive jammed cycles (a no-data cycle or a gap in the collection
+	// ends a run) that satisfy MinDurMin; duration = first→last sample + one cycle interval.
+	Episodes          int            `json:"episodes"`
+	LongestMin        float64        `json:"longestMin"`
+	TotalMin          float64        `json:"totalMin"`
+	EpisodeList       []Episode      `json:"episodeList,omitempty"` // single feature only, longest first
+	JamLines          *geoCollection `json:"jamLines,omitempty"`
+	JamLinesTruncated bool           `json:"jamLinesTruncated,omitempty"`
+}
+
+// Episode is one continuous jam of a feature.
+type Episode struct {
+	Start      string  `json:"start"`
+	End        string  `json:"end"`
+	StartTS    int64   `json:"startTs"`
+	DurMin     float64 `json:"durMin"`
+	Cycles     int     `json:"cycles"`
+	MaxLenM    float64 `json:"maxLenM"`
+	WorstState int     `json:"worstState"`
 }
 
 // SlotStat is one 30-minute slot of the day (Vietnam time).
@@ -258,6 +290,8 @@ type StatsReport struct {
 	To         string        `json:"to"`
 	MinState   int           `json:"minState"`
 	MinLenM    float64       `json:"minLenM"`
+	MinDurMin  float64       `json:"minDurMin"`
+	LenMode    string        `json:"lenMode"`
 	Features   []FeatureStat `json:"features"`
 	NoData     bool          `json:"noData,omitempty"`
 	Skipped    int           `json:"skippedFeatures,omitempty"` // no usable shape / too many tiles
@@ -280,6 +314,9 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 	if p.MinState != 2 && p.MinState != 4 && p.MinState != 5 {
 		p.MinState = 4
 	}
+	if p.LenMode != "longest" {
+		p.LenMode = "sum"
+	}
 	if p.MinLenM <= 0 {
 		p.MinLenM = 30
 	}
@@ -288,7 +325,7 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		return nil, fmt.Errorf("gis layer not found: %s", p.LayerID)
 	}
 	rep := &StatsReport{LayerID: p.LayerID, LayerName: layer.Name, From: p.From.Format(time.RFC3339), To: p.To.Format(time.RFC3339),
-		MinState: p.MinState, MinLenM: p.MinLenM, Features: []FeatureStat{}}
+		MinState: p.MinState, MinLenM: p.MinLenM, MinDurMin: p.MinDurMin, LenMode: p.LenMode, Features: []FeatureStat{}}
 	segs, zoom, err := openSegments(p.From, p.To, p.Zoom)
 	if err != nil {
 		return nil, err
@@ -371,52 +408,109 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		}
 	}
 
+	interval := medianInterval(cycles)
 	for fi, f := range feats {
+		var lgJam, lgAll map[int64]float64
+		if p.LenMode == "longest" {
+			var lerr error
+			if lgJam, lgAll, lerr = longestPerCycle(f, segs, fromU, toU, p.MinState); lerr != nil {
+				return nil, lerr
+			}
+		}
 		st := FeatureStat{ID: f.ID, Label: f.Label, Kind: f.Kind, Lat: f.Lat, Lng: f.Lng, Line: f.Line, RadiusM: f.RadiusM,
 			Tiles: len(f.tiles), Cycles: len(cycles)}
+		n := len(cycles)
+		covered := make([]bool, n)
+		atLeast := make([]float64, n)
+		heaviest := make([]int, n) // heaviest state ≥ MinState with ≥ 1 m
+		nonGreen := make([]float64, n)
+		var lens = make([][6]float64, n)
+		jam := make([]bool, n)
+		for i, cy := range cycles {
+			a := agg[fi][cy.TS]
+			if a == nil || a.fresh == 0 {
+				continue
+			}
+			covered[i] = true
+			lens[i] = a.l
+			if a.fresh >= len(f.tiles) {
+				st.Full++
+			}
+			for s := p.MinState; s <= 5; s++ {
+				atLeast[i] += a.l[s]
+			}
+			nonGreen[i] = a.l[2] + a.l[4] + a.l[5]
+			if lgJam != nil { // longest connected stretch instead of the sum
+				atLeast[i], nonGreen[i] = lgJam[cy.TS], lgAll[cy.TS]
+			}
+			for _, s := range []int{5, 4, 2} {
+				if s >= p.MinState && a.l[s] >= 1 {
+					heaviest[i] = s
+					break
+				}
+			}
+			jam[i] = atLeast[i] >= p.MinLenM
+		}
+		// episodes = runs of consecutive jammed cycles; short ones are dropped when MinDurMin is set
+		keep := make([]bool, n)
+		var eps []Episode
+		for _, r := range jamRuns(cycles, jam, interval) {
+			dur := float64(cycles[r[1]].TS-cycles[r[0]].TS+interval) / 60
+			if p.MinDurMin > 0 && dur+1e-9 < p.MinDurMin {
+				continue
+			}
+			ep := Episode{StartTS: cycles[r[0]].TS, DurMin: dur, Cycles: r[1] - r[0] + 1,
+				Start: time.Unix(cycles[r[0]].TS, 0).In(vn).Format(time.RFC3339),
+				End:   time.Unix(cycles[r[1]].TS, 0).In(vn).Format(time.RFC3339)}
+			for i := r[0]; i <= r[1]; i++ {
+				keep[i] = true
+				ep.MaxLenM = math.Max(ep.MaxLenM, atLeast[i])
+				if heaviest[i] > ep.WorstState {
+					ep.WorstState = heaviest[i]
+				}
+			}
+			st.Episodes++
+			st.TotalMin += dur
+			st.LongestMin = math.Max(st.LongestMin, dur)
+			eps = append(eps, ep)
+		}
 		var lenSum float64
 		var slotCov, slotJam [48]int
 		var slotLen [48]float64
 		dayCov, dayJam := map[string]int{}, map[string]int{}
 		dayLen := map[string]float64{}
 		var lastJam int64
-		for _, cy := range cycles {
-			a := agg[fi][cy.TS]
-			if a == nil || a.fresh == 0 {
+		keepTS := map[int64]bool{}
+		for i, cy := range cycles {
+			if !covered[i] {
 				continue
 			}
 			st.Covered++
-			if a.fresh >= len(f.tiles) {
-				st.Full++
-			}
 			lt := time.Unix(cy.TS, 0).In(vn)
 			slot := (lt.Hour()*60 + lt.Minute()) / 30
 			day := lt.Format("2006-01-02")
 			slotCov[slot]++
 			dayCov[day]++
-			var atLeast float64
-			for s := p.MinState; s <= 5; s++ {
-				atLeast += a.l[s]
-			}
 			// worst = the heaviest state present (>= 1 m) in a cycle with at least MinLenM of
-			// non-green line; jammed = at least MinLenM of lines at MinState or worse.
+			// non-green line (without a duration filter) / in a kept episode (with one).
 			worst := 0
-			if a.l[2]+a.l[4]+a.l[5] >= p.MinLenM {
+			if (p.MinDurMin <= 0 && nonGreen[i] >= p.MinLenM) || (p.MinDurMin > 0 && keep[i]) {
 				for _, s := range []int{5, 4, 2} {
-					if a.l[s] >= 1 {
+					if lens[i][s] >= 1 {
 						worst = s
 						break
 					}
 				}
 			}
-			if atLeast >= p.MinLenM {
+			if keep[i] {
 				st.Jammed++
-				lenSum += atLeast
-				st.MaxLenM = math.Max(st.MaxLenM, atLeast)
+				keepTS[cy.TS] = true
+				lenSum += atLeast[i]
+				st.MaxLenM = math.Max(st.MaxLenM, atLeast[i])
 				slotJam[slot]++
-				slotLen[slot] += atLeast
+				slotLen[slot] += atLeast[i]
 				dayJam[day]++
-				dayLen[day] += atLeast
+				dayLen[day] += atLeast[i]
 				if cy.TS > lastJam {
 					lastJam = cy.TS
 				}
@@ -443,6 +537,19 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 			st.LastJam = time.Unix(lastJam, 0).In(vn).Format(time.RFC3339)
 		}
 		if p.OnlyFeat != "" {
+			sort.SliceStable(eps, func(i, j int) bool { return eps[i].DurMin > eps[j].DurMin })
+			if len(eps) > 200 {
+				eps = eps[:200]
+			}
+			st.EpisodeList = eps
+			if len(feats) == 1 {
+				hot := newHotAgg()
+				if herr := hotPass(hot, f, segs, fromU, toU, p.MinState, keepTS); herr != nil {
+					return nil, herr
+				}
+				fc, trunc := hot.collection()
+				st.JamLines, st.JamLinesTruncated = &fc, trunc
+			}
 			for i := 0; i < 48; i++ {
 				ss := SlotStat{Slot: i, Label: fmt.Sprintf("%02d:%02d", i/2, (i%2)*30), Covered: slotCov[i], Jammed: slotJam[i]}
 				if slotJam[i] > 0 {
@@ -462,4 +569,48 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		rep.Features = append(rep.Features, st)
 	}
 	return rep, nil
+}
+
+// medianInterval is the usual spacing (seconds) between consecutive cycles (default 300).
+func medianInterval(cs []CycleRec) int64 {
+	if len(cs) < 2 {
+		return 300
+	}
+	d := make([]int64, 0, len(cs)-1)
+	for i := 1; i < len(cs); i++ {
+		if g := cs[i].TS - cs[i-1].TS; g > 0 {
+			d = append(d, g)
+		}
+	}
+	if len(d) == 0 {
+		return 300
+	}
+	sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
+	return d[len(d)/2]
+}
+
+// jamRuns returns [first,last] index pairs of maximal runs of consecutive jammed cycles. Two
+// neighbouring cycles are consecutive only when no collection was missed between them (spacing
+// ≤ 1.5 × interval); a live-but-not-jammed or a no-data cycle ends a run.
+func jamRuns(cs []CycleRec, jam []bool, interval int64) [][2]int {
+	var out [][2]int
+	start := -1
+	maxGap := interval + interval/2
+	for i := range cs {
+		if jam[i] && start >= 0 && cs[i].TS-cs[i-1].TS > maxGap {
+			out = append(out, [2]int{start, i - 1})
+			start = -1
+		}
+		switch {
+		case jam[i] && start < 0:
+			start = i
+		case !jam[i] && start >= 0:
+			out = append(out, [2]int{start, i - 1})
+			start = -1
+		}
+	}
+	if start >= 0 {
+		out = append(out, [2]int{start, len(cs) - 1})
+	}
+	return out
 }

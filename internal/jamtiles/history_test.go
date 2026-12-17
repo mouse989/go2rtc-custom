@@ -215,6 +215,39 @@ func TestGisStatsCountsOnlyLiveCyclesAndCarriesUnchangedRows(t *testing.T) {
 	if err != nil || len(one.Features) != 1 || len(one.Features[0].Slots) != 48 {
 		t.Fatalf("timeline: %v %+v", err, one)
 	}
+	// The jam recorded inside the feature, as drawable sub-segments: every cell was jammed in the
+	// same 3 cycles (red, carried red, dark red); the yellow-only cycle is below the threshold.
+	jl := one.Features[0].JamLines
+	if jl == nil || len(jl.Features) < 15 {
+		t.Fatalf("jamLines: %+v", jl)
+	}
+	var totM float64
+	for _, ft := range jl.Features {
+		pr := ft.Properties
+		if pr["n"] != 3 || pr["n4"] != 2 || pr["n5"] != 1 || pr["n2"] != 0 || pr["s"] != 5 {
+			t.Fatalf("cell props: %v", pr)
+		}
+		if st, _ := pr["st"].(float64); math.Abs(st-200) > 15 { // the whole 200 m line is one connected stretch
+			t.Fatalf("stretch length through the cell = %v, want ≈200 m", pr["st"])
+		}
+		if ln, _ := pr["len"].(float64); ln < 5 || ln > 14 {
+			t.Fatalf("cell length = %v m, want ≈9", pr["len"])
+		}
+		c := ft.Geometry["coordinates"].([][2]float64)
+		totM += math.Hypot((c[1][0]-c[0][0])*metersPerDegLng0*math.Cos(lat*math.Pi/180), (c[1][1]-c[0][1])*metersPerDegLat)
+	}
+	if math.Abs(totM-200) > 15 {
+		t.Errorf("jam line length inside the 100 m disc = %.1f m, want ≈ 200", totM)
+	}
+	// A bigger threshold than the data (state 5 only) keeps one cycle per cell.
+	o5, _ := computeGisStats(StatParams{LayerID: layer.ID, From: from, To: to, MinState: 5, MinLenM: 30, OnlyFeat: pt.ID})
+	if f5 := o5.Features[0].JamLines; f5 == nil || len(f5.Features) == 0 || f5.Features[0].Properties["n"] != 1 {
+		t.Errorf("state-5-only jamLines: %+v", f5)
+	}
+	// Not requested for the all-features table.
+	if rep.Features[0].JamLines != nil {
+		t.Error("jamLines must only be returned for a single requested feature")
+	}
 	sl := one.Features[0].Slots
 	if sl[16].Covered != 5 || sl[16].Jammed != 3 || sl[17].Covered != 0 {
 		t.Errorf("slot 08:00 = %+v, slot 08:30 = %+v", sl[16], sl[17])
@@ -272,6 +305,18 @@ func TestFrameAtRebuildsLinesFromCarriedGeometry(t *testing.T) {
 	}
 	if math.Abs(fr.JamKm*1000-1200) > 40 { // z15 tile ≈ 1.2 km wide
 		t.Errorf("jam km = %.3f", fr.JamKm)
+	}
+	if math.Abs(fr.Km4*1000-1200) > 40 || fr.Km2 != 0 || fr.Km5 != 0 {
+		t.Errorf("per-state km = %.3f/%.3f/%.3f, want only red ≈ 1.2", fr.Km2, fr.Km4, fr.Km5)
+	}
+	cs, err := listCycles(mustSegs(t, base), base.Add(-time.Hour).Unix(), base.Add(time.Hour).Unix())
+	if err != nil || len(cs) == 0 {
+		t.Fatalf("listCycles: %v %v", cs, err)
+	}
+	for _, c := range cs {
+		if c.Km2 != 0 || c.Km5 != 0 || c.Km4 < 0 { // fixture only ever has red lines (the cycle row's own jam_m is not filled by the fixture)
+			t.Errorf("cycle %d: km2/km4/km5 = %.4f/%.4f/%.4f", c.TS, c.Km2, c.Km4, c.Km5)
+		}
 	}
 	if _, err := frameAt(base.Add(-48*time.Hour), false); err == nil {
 		t.Error("a time with no data must error")
@@ -368,5 +413,154 @@ func TestRotationForcesFullFetchInTheNewFile(t *testing.T) {
 	}
 	if n := count(t, db, `SELECT COUNT(*) FROM obs WHERE chg = 1 AND geom IS NOT NULL`); n == 0 {
 		t.Error("new file has no full observations")
+	}
+}
+
+func mustSegs(t *testing.T, at time.Time) []*hseg {
+	t.Helper()
+	segs, _, err := openSegments(at.Add(-time.Hour), at.Add(time.Hour), 0)
+	if err != nil || len(segs) == 0 {
+		t.Fatalf("openSegments: %v", err)
+	}
+	t.Cleanup(func() { closeSegs(segs) })
+	return segs
+}
+
+func TestGisStatsEpisodesAndMinDuration(t *testing.T) {
+	setupHistory(t)
+	lng, lat := tileCenter()
+	layer := &gis.Layer{Name: "Đợt ùn"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	pt := &gis.Feature{LayerID: layer.ID, Label: "Nút B", Kind: gis.FeatureKindPoint, Lat: lat, Lng: lng, RadiusM: 100}
+	if err := gis.CreateFeature(pt); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 17, 8, 0, 0, 0, vn)
+	at := func(i int) time.Time { return base.Add(time.Duration(i) * 5 * time.Minute) }
+	jam := func(i int) fixCycle { return fixCycle{at: at(i), obs: []fixObs{{histTile, true, jamLine(4)}}} }
+	writeFixture(t, []fixCycle{
+		jam(0), jam(1), // episode 1: 10 min
+		{at: at(2), obs: []fixObs{{histTile, true, nil}}}, // live, free → ends the run
+		jam(3), jam(4), jam(5), // episode 2: 15 min
+		{at: at(6), obs: nil}, // no live data → ends the run (unknown is not "still jammed")
+		jam(7),                // episode 3: 5 min
+		jam(20),               // collector was off for an hour → a separate 5 min episode
+	})
+	from, to := base.Add(-time.Hour), base.Add(3*time.Hour)
+	run := func(minDur float64) FeatureStat {
+		rep, err := computeGisStats(StatParams{LayerID: layer.ID, From: from, To: to, MinState: 4, MinLenM: 30, MinDurMin: minDur, OnlyFeat: pt.ID})
+		if err != nil || len(rep.Features) != 1 {
+			t.Fatalf("stats: %v %+v", err, rep)
+		}
+		return rep.Features[0]
+	}
+	f := run(0)
+	if f.Episodes != 4 || f.Jammed != 7 || math.Abs(f.LongestMin-15) > 1e-6 || math.Abs(f.TotalMin-35) > 1e-6 {
+		t.Errorf("no filter: episodes=%d jammed=%d longest=%.1f total=%.1f, want 4/7/15/35", f.Episodes, f.Jammed, f.LongestMin, f.TotalMin)
+	}
+	f = run(10)
+	if f.Episodes != 2 || f.Jammed != 5 || math.Abs(f.TotalMin-25) > 1e-6 || len(f.EpisodeList) != 2 || f.EpisodeList[0].DurMin != 15 || f.EpisodeList[0].Cycles != 3 {
+		t.Errorf(">=10 min: episodes=%d jammed=%d total=%.1f list=%+v", f.Episodes, f.Jammed, f.TotalMin, f.EpisodeList)
+	}
+	if want := at(3).Unix(); f.EpisodeList[0].StartTS != want {
+		t.Errorf("longest episode starts %d, want %d", f.EpisodeList[0].StartTS, want)
+	}
+	f = run(15)
+	if f.Episodes != 1 || f.Jammed != 3 || f.Rate <= 0 {
+		t.Errorf(">=15 min: episodes=%d jammed=%d rate=%.2f", f.Episodes, f.Jammed, f.Rate)
+	}
+	for _, ft := range f.JamLines.Features { // lines only from the kept episode's cycles
+		if ft.Properties["n"] != 3 {
+			t.Fatalf(">=15 min: cell counted %v cycles, want 3", ft.Properties["n"])
+		}
+	}
+	if sl := f.Slots[16]; sl.Jammed != 3 {
+		t.Errorf("slot 08:00 jammed %d, want 3", sl.Jammed)
+	}
+	if f = run(30); f.Episodes != 0 || f.Jammed != 0 || f.LongestMin != 0 {
+		t.Errorf(">=30 min must drop everything: %+v", f)
+	}
+}
+
+// "Tối thiểu (m)" is the SUM of the jam lines inside the feature, wherever they are: two jammed
+// stretches at opposite ends of a long segment, with free road between, are added together.
+func TestMinLenSumsDisjointJamPiecesInsideOneFeature(t *testing.T) {
+	setupHistory(t)
+	w := tileUnitsToLonLat(histTile, 0, 2048, 4096)
+	e := tileUnitsToLonLat(histTile, 4096, 2048, 4096)
+	layer := &gis.Layer{Name: "Tuyến dài"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	seg := &gis.Feature{LayerID: layer.ID, Label: "Đầu–cuối", Kind: gis.FeatureKindSegment, Line: [][2]float64{w, e}, RadiusM: 25}
+	if err := gis.CreateFeature(seg); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 17, 8, 0, 0, 0, vn)
+	two := map[int][]tLine{4: {{{0, 2048}, {512, 2048}}, {{3584, 2048}, {4096, 2048}}}} // ≈ 150 m at each end
+	writeFixture(t, []fixCycle{{at: base, obs: []fixObs{{histTile, true, two}}}})
+	run := func(minLen float64) FeatureStat {
+		rep, err := computeGisStats(StatParams{LayerID: layer.ID, From: base.Add(-time.Hour), To: base.Add(time.Hour), MinState: 4, MinLenM: minLen})
+		if err != nil || len(rep.Features) != 1 {
+			t.Fatalf("stats: %v", err)
+		}
+		return rep.Features[0]
+	}
+	f := run(250) // each end alone (~150 m) is below 250 m, together (~300 m) they are not
+	if f.Jammed != 1 || math.Abs(f.MaxLenM-300) > 20 {
+		t.Errorf("min 250 m: jammed=%d maxLen=%.1f, want jammed with ≈300 m (the two ends are added)", f.Jammed, f.MaxLenM)
+	}
+	if f = run(350); f.Jammed != 0 {
+		t.Errorf("min 350 m: jammed=%d, want 0", f.Jammed)
+	}
+}
+
+func TestLongestStretchModeDoesNotAddSeparatePieces(t *testing.T) {
+	setupHistory(t)
+	w := tileUnitsToLonLat(histTile, 0, 2048, 4096)
+	e := tileUnitsToLonLat(Tile{histTile.Z, histTile.X + 1, histTile.Y}, 4096, 2048, 4096) // two tiles wide
+	layer := &gis.Layer{Name: "Hai ô"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	seg := &gis.Feature{LayerID: layer.ID, Label: "Tuyến qua biên ô", Kind: gis.FeatureKindSegment, Line: [][2]float64{w, e}, RadiusM: 25}
+	if err := gis.CreateFeature(seg); err != nil {
+		t.Fatal(err)
+	}
+	right := Tile{histTile.Z, histTile.X + 1, histTile.Y}
+	base := time.Date(2026, 12, 17, 8, 0, 0, 0, vn)
+	at := func(i int) time.Time { return base.Add(time.Duration(i) * 5 * time.Minute) }
+	writeFixture(t, []fixCycle{
+		// 0: two pieces that do not touch (~150 m each, the 2nd is in the other tile)
+		{at: at(0), obs: []fixObs{{histTile, true, map[int][]tLine{4: {{{0, 2048}, {512, 2048}}}}}, {right, true, map[int][]tLine{4: {{{3584, 2048}, {4096, 2048}}}}}}},
+		// 1: one stretch crossing the tile border (~150 m on each side of it)
+		{at: at(1), obs: []fixObs{{histTile, true, map[int][]tLine{4: {{{3584, 2048}, {4096, 2048}}}}}, {right, true, map[int][]tLine{4: {{{0, 2048}, {512, 2048}}}}}}},
+		// 2: a red and a yellow stretch touching each other
+		{at: at(2), obs: []fixObs{{histTile, true, map[int][]tLine{4: {{{3584, 2048}, {4096, 2048}}}}}, {right, true, map[int][]tLine{2: {{{0, 2048}, {512, 2048}}}}}}},
+	})
+	run := func(mode string, state int, minLen float64) FeatureStat {
+		rep, err := computeGisStats(StatParams{LayerID: layer.ID, From: base.Add(-time.Hour), To: base.Add(time.Hour), MinState: state, MinLenM: minLen, LenMode: mode, OnlyFeat: seg.ID})
+		if err != nil || len(rep.Features) != 1 {
+			t.Fatalf("stats: %v", err)
+		}
+		return rep.Features[0]
+	}
+	// sum mode: all three cycles reach 250 m at ≥ red? cycle 2 has only 150 m of red → 2 of 3.
+	if f := run("sum", 4, 250); f.Jammed != 2 {
+		t.Errorf("sum, red, 250 m: jammed=%d want 2 (cycles 0 and 1)", f.Jammed)
+	}
+	// longest mode: cycle 0 is two separate 150 m pieces → below 250; cycle 1 is one 300 m stretch.
+	f := run("longest", 4, 250)
+	if f.Jammed != 1 || math.Abs(f.MaxLenM-300) > 25 {
+		t.Errorf("longest, red, 250 m: jammed=%d maxLen=%.1f, want 1 / ≈300 (only the connected one)", f.Jammed, f.MaxLenM)
+	}
+	if f = run("longest", 4, 100); f.Jammed != 3 || math.Abs(f.MaxLenM-300) > 25 {
+		t.Errorf("longest, red, 100 m: jammed=%d maxLen=%.1f, want 3", f.Jammed, f.MaxLenM)
+	}
+	// ≥ yellow: the red+yellow neighbours of cycle 2 form one ≈300 m stretch.
+	if f = run("longest", 2, 250); f.Jammed != 2 {
+		t.Errorf("longest, yellow+, 250 m: jammed=%d want 2 (cycles 1 and 2)", f.Jammed)
 	}
 }

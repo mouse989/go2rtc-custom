@@ -131,13 +131,18 @@ func statParamsFromRequest(w http.ResponseWriter, r *http.Request, u *auth.User)
 	}
 	p.MinState, _ = strconv.Atoi(q.Get("minState"))
 	p.MinLenM, _ = strconv.ParseFloat(q.Get("minLenM"), 64)
+	p.LenMode = q.Get("lenMode")
+	p.MinDurMin, _ = strconv.ParseFloat(q.Get("minDurMin"), 64)
+	if p.MinDurMin < 0 || p.MinDurMin > 24*60 {
+		p.MinDurMin = 0
+	}
 	p.Zoom, _ = strconv.Atoi(q.Get("zoom"))
 	p.OnlyFeat = q.Get("featureId")
 	return p, true
 }
 
 func cachedStats(p StatParams) (*StatsReport, error) {
-	key := fmt.Sprintf("%s|%d|%d|%d|%.0f|%d|%s", p.LayerID, p.From.Unix(), p.To.Unix(), p.MinState, p.MinLenM, p.Zoom, p.OnlyFeat)
+	key := fmt.Sprintf("%s|%d|%d|%d|%.0f|%.0f|%d|%s|%s", p.LayerID, p.From.Unix(), p.To.Unix(), p.MinState, p.MinLenM, p.MinDurMin, p.Zoom, p.OnlyFeat, p.LenMode)
 	statCacheMu.Lock()
 	if e, ok := statCache[key]; ok && time.Since(e.at) < time.Minute {
 		statCacheMu.Unlock()
@@ -198,7 +203,7 @@ func handleHistGisExport(w http.ResponseWriter, r *http.Request) {
 	defer f.Close()
 	sheet := "Thống kê"
 	f.SetSheetName("Sheet1", sheet)
-	header := []string{"Tên", "Loại", "Số tile", "Tổng vòng thu thập", "Vòng có dữ liệu tươi", "% có dữ liệu", "Vòng ùn", "Tỷ lệ ùn (trên vòng có dữ liệu)",
+	header := []string{"Tên", "Loại", "Số tile", "Tổng vòng thu thập", "Vòng có dữ liệu tươi", "% có dữ liệu", "Vòng ùn", "Tỷ lệ ùn (trên vòng có dữ liệu)", "Số đợt ùn", "Đợt dài nhất (phút)", "Tổng thời gian ùn (phút)",
 		"Dài ùn TB (m)", "Dài ùn lớn nhất (m)", "Mức nặng nhất", "Vòng nặng nhất = vàng", "Vòng nặng nhất = đỏ", "Vòng nặng nhất = đỏ sẫm", "Lần ùn gần nhất"}
 	for i, h := range header {
 		c, _ := excelize.CoordinatesToCellName(i+1, 1)
@@ -215,7 +220,7 @@ func handleHistGisExport(w http.ResponseWriter, r *http.Request) {
 		if t, err := time.Parse(time.RFC3339, ft.LastJam); err == nil {
 			last = t
 		}
-		row := []any{ft.Label, ft.Kind, ft.Tiles, ft.Cycles, ft.Covered, pctCov, ft.Jammed, ft.Rate, ft.AvgLenM, ft.MaxLenM,
+		row := []any{ft.Label, ft.Kind, ft.Tiles, ft.Cycles, ft.Covered, pctCov, ft.Jammed, ft.Rate, ft.Episodes, ft.LongestMin, ft.TotalMin, ft.AvgLenM, ft.MaxLenM,
 			stateNames[ft.WorstState], ft.Worst2, ft.Worst4, ft.Worst5, last}
 		for c, v := range row {
 			cell, _ := excelize.CoordinatesToCellName(c+1, i+2)
@@ -226,9 +231,9 @@ func handleHistGisExport(w http.ResponseWriter, r *http.Request) {
 	_ = f.SetColStyle(sheet, "F", pct)
 	_ = f.SetColStyle(sheet, "H", pct)
 	dt, _ := f.NewStyle(&excelize.Style{CustomNumFmt: strPtr("dd/mm/yyyy hh:mm")})
-	_ = f.SetColStyle(sheet, "O", dt)
+	_ = f.SetColStyle(sheet, "R", dt)
 	_ = f.SetColWidth(sheet, "A", "A", 34)
-	_ = f.SetColWidth(sheet, "B", "O", 16)
+	_ = f.SetColWidth(sheet, "B", "R", 16)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", `attachment; filename="live-traffic-gis-`+strings.ReplaceAll(rep.LayerName, `"`, "")+`.xlsx"`)
 	_ = f.Write(w)
