@@ -844,5 +844,6 @@ func Init() {
 	http.HandleFunc("/api/jamtiles/segments", handleSegments)
 	http.HandleFunc("/api/jamtiles/segments/download", handleSegmentDownload)
 	http.HandleFunc("/api/jamtiles/segments/upload", handleSegmentUpload)
+	initHistory()
 	startCollector() // loads jamtiles.json; the collector stays OFF unless an admin enabled it
 }

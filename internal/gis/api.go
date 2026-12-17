@@ -86,6 +86,11 @@ func userCanSeeLayer(u *auth.User, layerID string) bool {
 	return false
 }
 
+// UserCanSeeLayer reports whether u may see layerID's data (admin, or a user
+// without a layer restriction, or one that lists the layer) — for other
+// packages that serve a specific layer's data (the Live Traffic history stats).
+func UserCanSeeLayer(u *auth.User, layerID string) bool { return userCanSeeLayer(u, layerID) }
+
 // requireGISLayerViewer is requireGISViewer plus userCanSeeLayer, for
 // routes that serve ONE specific layer's data (e.g. GET .../icon) rather
 // than the full list — handleData instead filters its own output, since a

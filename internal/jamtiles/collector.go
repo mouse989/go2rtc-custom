@@ -65,6 +65,9 @@ type collector struct {
 	requests int64
 }
 
+// nowFn is time.Now; tests move it across period boundaries.
+var nowFn = time.Now
+
 var col = &collector{states: map[Tile]*tinfo{}, wake: make(chan struct{}, 1)}
 
 func (c *collector) signal() {
@@ -123,6 +126,20 @@ func ensureSegment(cfg Config, ts time.Time) (*segment, error) {
 	return s, nil
 }
 
+func curSegName() string {
+	curMu.Lock()
+	defer curMu.Unlock()
+	if curSeg == nil {
+		return ""
+	}
+	return curSeg.name
+}
+
+func periodID(t time.Time, rotation string) string {
+	id, _, _ := periodOf(t, rotation)
+	return id
+}
+
 func closeCurrentSegment() {
 	curMu.Lock()
 	defer curMu.Unlock()
@@ -163,6 +180,14 @@ func runCycle(parent context.Context) error {
 		}
 		col.loaded = true
 	}
+	// A new period file starts with NO earlier geometry to refer back to, so after a
+	// rotation (or a restart) every fresh tile must be fetched in full once: forget
+	// the ETags (a 304 would store a "same as before" row pointing into the old file).
+	if curSegName() != segName(cfg.Zoom, periodID(nowFn(), cfg.Rotation)) {
+		for _, in := range col.states {
+			in.etag = ""
+		}
+	}
 	cycleNo := col.cycleNo
 	col.cycleNo++
 	// Which tiles are due: unknown + live ones every cycle, the rest every N-th cycle.
@@ -182,7 +207,7 @@ func runCycle(parent context.Context) error {
 	col.mu.Unlock()
 	defer func() { col.mu.Lock(); col.st.Running = false; col.mu.Unlock() }()
 
-	start := time.Now()
+	start := nowFn()
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	results := make([]fetched, len(due))
@@ -198,7 +223,7 @@ func runCycle(parent context.Context) error {
 		}
 	})
 
-	now := time.Now()
+	now := nowFn()
 	var obs []obsRow
 	var states []stateRow
 	cy := cycleRow{TS: start}
@@ -271,7 +296,7 @@ func runCycle(parent context.Context) error {
 		}
 	}
 	col.mu.Unlock()
-	cy.MS = time.Since(start).Milliseconds()
+	cy.MS = nowFn().Sub(start).Milliseconds()
 
 	var werr error
 	if cy.Polled > 0 {

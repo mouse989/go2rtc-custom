@@ -445,3 +445,5 @@ func TestCompareNonEmptySamplingAndFreshness(t *testing.T) {
 func adminCtxForTest(ctx context.Context) context.Context {
 	return auth.ContextWithUser(ctx, &auth.User{Username: "admin", Role: auth.RoleAdmin})
 }
+
+func contextBackground() context.Context { return context.Background() }

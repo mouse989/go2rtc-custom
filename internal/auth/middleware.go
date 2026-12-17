@@ -335,7 +335,7 @@ var tabExtraPaths = map[string][]string{
 	// AllowMapGIS flag; internal/gis/api.go's own requireGISViewer accepts
 	// either. Nothing under /api/gis/layers (layer/feature CRUD) is listed
 	// here — this tab is read-only, same as every other GIS viewer.
-	TabThongKe: {"/api/thong-ke", "/api/gis/data"},
+	TabThongKe: {"/api/thong-ke", "/api/gis/data", "/api/jamhist"},
 }
 
 func extractToken(r *http.Request) string {

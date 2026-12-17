@@ -1,0 +1,634 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Live Traffic lịch sử – UTMC Platform</title>
+<link rel="stylesheet" href="app.css">
+<link rel="stylesheet" href="https://unpkg.com/@vietmap/vietmap-gl-js@6.0.1/dist/vietmap-gl.css">
+<style>
+.jh-section { background:var(--surface); border:1px solid var(--border); border-radius:var(--radius-lg); padding:1.25rem 1.4rem; margin-bottom:1rem; }
+.jh-section h3 { font-size:.85rem; font-weight:700; text-transform:uppercase; letter-spacing:.06em; color:var(--text-muted); margin:0 0 .8rem; }
+.jh-tabs { display:flex; gap:.4rem; margin-bottom:1rem; flex-wrap:wrap; }
+.jh-tab { background:var(--surface2); border:1px solid var(--border); color:var(--text-muted); border-radius:8px; padding:.45rem .9rem; font-size:.82rem; font-weight:600; cursor:pointer; font-family:inherit; }
+.jh-tab.active { background:var(--accent, #2563eb); color:#fff; border-color:transparent; }
+.jh-row { display:flex; gap:.6rem; align-items:center; flex-wrap:wrap; font-size:.82rem; margin-bottom:.5rem; }
+.jh-row label { font-size:.78rem; color:var(--text-muted); white-space:nowrap; }
+.jh-row select, .jh-row input[type=date], .jh-row input[type=number] { background:var(--surface2); border:1px solid var(--border); color:var(--text); border-radius:6px; padding:.35rem .6rem; font-size:.8rem; font-family:inherit; }
+.jh-hint { font-size:.73rem; color:var(--text-muted); margin:0 0 .6rem; line-height:1.5; }
+.jh-status { font-size:.78rem; color:var(--text-muted); }
+#jhMap { height:62vh; min-height:420px; border-radius:10px; overflow:hidden; background:var(--surface2); }
+.jh-slider { flex:1 1 320px; min-width:200px; }
+.jh-time { font-weight:700; font-size:1rem; min-width:9.5em; }
+.jh-legend { display:flex; gap:.9rem; flex-wrap:wrap; font-size:.74rem; color:var(--text-muted); margin-top:.5rem; }
+.jh-legend i { display:inline-block; width:1.3rem; height:.35rem; border-radius:2px; margin-right:.3rem; vertical-align:middle; }
+.jh-table { font-size:.8rem; width:100%; }
+.jh-table th { text-align:left; color:var(--text-muted); font-weight:600; font-size:.72rem; text-transform:uppercase; letter-spacing:.04em; padding:.5rem .6rem; border-bottom:1px solid var(--border); cursor:pointer; user-select:none; white-space:nowrap; }
+.jh-table th:hover { color:var(--text); }
+.jh-table td { padding:.45rem .6rem; border-bottom:1px solid var(--border); vertical-align:middle; }
+.jh-table tr.jh-r { cursor:pointer; }
+.jh-table tr.jh-r:hover td, .jh-table tr.jh-sel td { background:var(--surface2); }
+.jh-badge { display:inline-block; padding:.1rem .45rem; border-radius:4px; font-size:.7rem; font-weight:700; color:#fff; }
+.jh-empty { color:var(--text-muted); font-size:.82rem; text-align:center; padding:1.5rem 0; }
+.jh-warn { font-size:.76rem; color:var(--text-muted); border-left:3px solid #f59e0b; padding:.3rem .6rem; margin:.4rem 0 .8rem; background:var(--surface2); border-radius:0 6px 6px 0; line-height:1.5; }
+.jh-chart { height:200px; position:relative; }
+</style>
+</head>
+<body>
+
+<aside class="sidebar" id="sidebar">
+  <div class="sidebar-logo">
+    <img src="logo.png" alt="UTMC">
+    <span><b>Platform</b></span>
+  </div>
+  <nav class="sidebar-nav">
+    <a href="/map.html" class="nav-item" data-tab-require="map" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12 1.586l-4 4v12.828l4-4V1.586zM3.707 3.293A1 1 0 002 4v10a1 1 0 00.293.707L6 18.414V5.586L3.707 3.293zM17.707 4.293L14 .586v12.828l2.293 2.293A1 1 0 0018 15V5a1 1 0 00-.293-.707z" clip-rule="evenodd"/></svg>
+      Map
+    </a>
+    <a href="/" class="nav-item" data-tab-require="cameras" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M3 4a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm0 8a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1H4a1 1 0 01-1-1v-4zm8-8a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1V4zm0 8a1 1 0 011-1h4a1 1 0 011 1v4a1 1 0 01-1 1h-4a1 1 0 01-1-1v-4z"/></svg>
+      Cameras
+    </a>
+    <a href="/dashboard.html" class="nav-item" data-tab-require="dashboard" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zm6-4a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-3a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+      Dashboard
+    </a>
+    <a href="/dashboard2.html" class="nav-item" data-tab-require="dashboard2" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zm6-4a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-3a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+      Dashboard 02
+    </a>
+    <a href="/dashboard3.html" class="nav-item" data-tab-require="dashboard3" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 11a1 1 0 011-1h2a1 1 0 011 1v5a1 1 0 01-1 1H3a1 1 0 01-1-1v-5zm6-4a1 1 0 011-1h2a1 1 0 011 1v9a1 1 0 01-1 1H9a1 1 0 01-1-1V7zm6-3a1 1 0 011-1h2a1 1 0 011 1v12a1 1 0 01-1 1h-2a1 1 0 01-1-1V4z"/></svg>
+      Dashboard 03
+    </a>
+    <a href="/counting.html" class="nav-item" data-tab-require="counting" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 000 2v8a2 2 0 002 2h2.586l-1.293 1.293a1 1 0 101.414 1.414L10 15.414l2.293 2.293a1 1 0 001.414-1.414L12.414 15H15a2 2 0 002-2V5a1 1 0 100-2H3zm11 4a1 1 0 10-2 0v4a1 1 0 102 0V7zm-3 1a1 1 0 10-2 0v3a1 1 0 102 0V8zM8 9a1 1 0 00-2 0v2a1 1 0 102 0V9z" clip-rule="evenodd"></path></svg>
+      Counting
+    </a>
+    <a href="/annotate.html" class="nav-item" data-tab-require="counting" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M4 3a2 2 0 00-2 2v10a2 2 0 002 2h12a2 2 0 002-2V5a2 2 0 00-2-2H4zm3 2h6v4H7V5zm8 8v2h1v-2h-1zm-2-2H7v4h6v-4zm2 0h1V9h-1v2zm1-4V5h-1v2h1zM5 5v2H4V5h1zm-1 4h1v2H4V9zm1 4H4v2h1v-2z" clip-rule="evenodd"/></svg>
+      Annotate
+    </a>
+    <a href="/monitor.html" class="nav-item" data-tab-require="monitor" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 000 2v8a2 2 0 002 2h2.586l-1.293 1.293a1 1 0 101.414 1.414L10 15.414l2.293 2.293a1 1 0 001.414-1.414L12.414 15H15a2 2 0 002-2V5a1 1 0 100-2H3zm11.707 4.707a1 1 0 00-1.414-1.414L10 9.586 8.707 8.293a1 1 0 00-1.414 0l-2 2a1 1 0 101.414 1.414L8 10.414l1.293 1.293a1 1 0 001.414 0l4-4z" clip-rule="evenodd"/></svg>
+      Monitor
+    </a>
+    <a href="/log.html" class="nav-item" data-tab-require="log" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 4a1 1 0 000 2h14a1 1 0 100-2H3zm0 4a1 1 0 000 2h14a1 1 0 100-2H3zm0 4a1 1 0 000 2h10a1 1 0 100-2H3z" clip-rule="evenodd"/></svg>
+      Logs
+    </a>
+    <a href="/config.html" class="nav-item" data-tab-require="config" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M11.49 3.17c-.38-1.56-2.6-1.56-2.98 0a1.532 1.532 0 01-2.286.948c-1.372-.836-2.942.734-2.106 2.106.54.886.061 2.042-.947 2.287-1.561.379-1.561 2.6 0 2.978a1.532 1.532 0 01.947 2.287c-.836 1.372.734 2.942 2.106 2.106a1.532 1.532 0 012.287.947c.379 1.561 2.6 1.561 2.978 0a1.533 1.533 0 012.287-.947c1.372.836 2.942-.734 2.106-2.106a1.533 1.533 0 01.947-2.287c1.561-.379 1.561-2.6 0-2.978a1.532 1.532 0 01-.947-2.287c.836-1.372-.734-2.942-2.106-2.106a1.532 1.532 0 01-2.287-.947zM10 13a3 3 0 100-6 3 3 0 000 6z" clip-rule="evenodd"/></svg>
+      Config
+    </a>
+    <a href="/api-docs.html" class="nav-item" data-tab-require="api_docs" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12.316 3.051a1 1 0 01.633 1.265l-4 12a1 1 0 11-1.898-.632l4-12a1 1 0 011.265-.633zM5.707 6.293a1 1 0 010 1.414L3.414 10l2.293 2.293a1 1 0 11-1.414 1.414l-3-3a1 1 0 010-1.414l3-3a1 1 0 011.414 0zm8.586 0a1 1 0 011.414 0l3 3a1 1 0 010 1.414l-3 3a1 1 0 11-1.414-1.414L16.586 10l-2.293-2.293a1 1 0 010-1.414z" clip-rule="evenodd"/></svg>
+      API Docs
+    </a>
+    <a href="/incidents.html" class="nav-item" data-tab-require="incidents" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l6.516 11.598c.75 1.334-.213 2.986-1.742 2.986H3.483c-1.53 0-2.493-1.652-1.743-2.986L8.257 3.1zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clip-rule="evenodd"/></svg>
+      Sự cố GT
+    </a>
+    <a href="/trafficinsight.html" class="nav-item" data-tab-require="trafficinsight" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M12.577 4.878a.75.75 0 01.919-.53l4.78 1.281a.75.75 0 01.531.919l-1.281 4.78a.75.75 0 11-1.449-.387l.81-3.022a19.407 19.407 0 00-5.594 5.203.75.75 0 01-1.139.093L7 10.06l-4.72 4.72a.75.75 0 01-1.06-1.061l5.25-5.25a.75.75 0 011.06 0l3.074 3.073a20.923 20.923 0 015.545-4.931l-3.042-.815a.75.75 0 01-.53-.919z" clip-rule="evenodd"/></svg>
+      Tổng quan giao thông
+    </a>
+    <a href="/flowcapture.html" class="nav-item" data-tab-require="flowcapture" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M11.983 1.907a.75.75 0 00-1.292-.657l-8.5 9.5A.75.75 0 002.75 12h6.572l-1.305 6.093a.75.75 0 001.292.657l8.5-9.5A.75.75 0 0017.25 8h-6.572l1.305-6.093z" clip-rule="evenodd"/></svg>
+      Flow Capture
+    </a>
+    <a href="/heatmap-replay.html" class="nav-item" data-tab-require="heatmap_replay" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM10.75 6a.75.75 0 00-1.5 0v4c0 .284.152.546.398.687l3 1.732a.75.75 0 00.75-1.299L10.75 9.567V6z" clip-rule="evenodd"/></svg>
+      Xem lại Heatmap
+    </a>
+    <a href="/tti-suggest.html" class="nav-item" data-tab-require="tti_suggest" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.69 18.933l.003.001c.106.059.212.085.312.085a.743.743 0 00.312-.085l.003-.001.006-.003.018-.01a6.788 6.788 0 00.397-.248c.24-.157.579-.396.975-.726.792-.66 1.819-1.636 2.845-2.853C16.447 12.6 18 9.95 18 7A6 6 0 006 7c0 2.95 1.553 5.6 3.44 7.993a19.646 19.646 0 002.846 2.853 11.65 11.65 0 00.976.726 6.967 6.967 0 00.407.258zM10 9a2 2 0 100-4 2 2 0 000 4z" clip-rule="evenodd"/></svg>
+      Gợi ý tuyến TTI
+    </a>
+    <a href="/thong-ke.html" class="nav-item" data-tab-require="thong_ke" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z"/><path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z"/></svg>
+      Thống kê
+    </a>
+    <a href="/jamhistory.html" class="nav-item active" data-tab-require="thong_ke" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.5 2.5a1 1 0 001.414-1.414L11 9.586V6z" clip-rule="evenodd"/></svg>
+      Live Traffic (lịch sử)
+    </a>
+    <a href="/subadmin.html" class="nav-item" data-tab-require="subadmin" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.661 2.237a2 2 0 01.678 0 11.947 11.947 0 007.078 2.749.5.5 0 01.479.425c.069.52.104 1.05.104 1.59 0 5.162-3.26 9.563-7.834 11.256a.48.48 0 01-.332 0C5.26 16.564 2 12.163 2 7c0-.538.035-1.069.104-1.589a.5.5 0 01.48-.425 11.947 11.947 0 007.077-2.75z" clip-rule="evenodd"/></svg>
+      Sub Admin
+    </a>
+    <a href="/admin.html" class="nav-item admin-only">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path d="M9 6a3 3 0 11-6 0 3 3 0 016 0zm8 0a3 3 0 11-6 0 3 3 0 016 0zm-4.07 11c.046-.327.07-.66.07-1a6.97 6.97 0 00-1.5-4.33A5 5 0 0119 16v1h-6.07zM6 11a5 5 0 015 5v1H1v-1a5 5 0 015-5z"/></svg>
+      Admin Config
+    </a>
+  </nav>
+  <div class="sidebar-footer">
+    <div class="user-info">
+      <div class="avatar" id="avatar">?</div>
+      <div class="user-meta">
+        <div class="user-name" id="userName">—</div>
+        <div class="user-role" id="userRole">—</div>
+      </div>
+    </div>
+    <button class="btn-logout" id="btnLogout" title="Sign out">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 3a1 1 0 00-1 1v12a1 1 0 102 0V4a1 1 0 00-1-1zm10.293 9.293a1 1 0 001.414 1.414l3-3a1 1 0 000-1.414l-3-3a1 1 0 10-1.414 1.414L14.586 9H7a1 1 0 100 2h7.586l-1.293 1.293z" clip-rule="evenodd"/></svg>
+    </button>
+  </div>
+</aside>
+
+<main class="main">
+  <header class="topbar">
+    <button class="sidebar-toggle" id="sidebarToggle">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M3 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 5a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1z" clip-rule="evenodd"/></svg>
+    </button>
+    <h2 class="page-title">Live Traffic — xem lại &amp; thống kê lịch sử</h2>
+  </header>
+
+  <div class="content">
+
+    <div class="jh-tabs">
+      <button class="jh-tab active" id="jhTabReplay" onclick="jhSetMode('replay')">▶ Xem lại bản đồ</button>
+      <button class="jh-tab" id="jhTabStats" onclick="jhSetMode('stats')">📊 Thống kê theo GIS</button>
+    </div>
+
+    <!-- ── Xem lại ── -->
+    <div class="jh-section" id="jhReplayPanel">
+      <h3>▶ Xem lại bản đồ giao thông</h3>
+      <p class="jh-hint">Mỗi vòng thu thập (mặc định 5 phút) là một khung hình: các đoạn đường vàng/đỏ/đỏ sẫm đúng như lúc đó. Chọn ngày rồi kéo thanh trượt hoặc bấm ▶.</p>
+      <div class="jh-row">
+        <label>Ngày</label>
+        <select id="jhDay" onchange="jhLoadDay()"></select>
+        <label style="display:inline-flex;gap:.3rem;align-items:center"><input type="checkbox" id="jhCoverage" onchange="jhShowFrame(jhCur, true)"> Tô vùng có dữ liệu tươi</label>
+        <label>Lớp GIS phủ lên</label>
+        <select id="jhOverlayLayer" onchange="jhDrawOverlay()" style="min-width:180px"></select>
+      </div>
+      <div class="jh-row">
+        <button class="btn btn-secondary btn-sm" id="jhPrev" onclick="jhStep(-1)">⏮</button>
+        <button class="btn btn-primary btn-sm" id="jhPlay" onclick="jhTogglePlay()">▶ Phát</button>
+        <button class="btn btn-secondary btn-sm" id="jhNext" onclick="jhStep(1)">⏭</button>
+        <input type="range" id="jhSlider" class="jh-slider" min="0" max="0" value="0" oninput="jhSlide(this.value)">
+        <span class="jh-time" id="jhTime">—</span>
+        <label>Tốc độ</label>
+        <select id="jhSpeed">
+          <option value="1500">chậm</option><option value="700" selected>vừa</option><option value="300">nhanh</option>
+        </select>
+      </div>
+      <div class="jh-status" id="jhFrameInfo"></div>
+      <div class="jh-chart" style="margin-top:.8rem"><canvas id="jhDayChart"></canvas></div>
+      <div class="jh-hint" style="margin-top:.3rem">Biểu đồ: tổng chiều dài đoạn ùn (km) theo từng vòng trong ngày — bấm vào biểu đồ để nhảy tới vòng đó. Khoảng trống = vòng không có dữ liệu (xem ghi chú bên dưới).</div>
+      <div class="jh-warn">Màu xanh = "không ùn" <b>chỉ khi ô bản đồ có dữ liệu tươi</b>. Vùng không có dữ liệu trực tiếp (nhà cung cấp không đo được) không phải là thông thoáng — bật "Tô vùng có dữ liệu tươi" để thấy vùng nào thực sự có dữ liệu ở vòng đó.</div>
+    </div>
+
+    <!-- ── Thống kê GIS ── -->
+    <div class="jh-section" id="jhStatsPanel" style="display:none">
+      <h3>📊 Thống kê theo điểm / tuyến / vùng GIS</h3>
+      <p class="jh-hint">Dữ liệu được lưu cho toàn thành phố rồi lọc theo GIS khi đọc: với mỗi điểm/tuyến/vùng GIS, hệ thống đếm số vòng thu thập mà đoạn ùn nằm trong GIS đó đạt ngưỡng. Tối đa 31 ngày mỗi lần.</p>
+      <div class="jh-row">
+        <label>Lớp GIS</label>
+        <select id="jhLayer" style="min-width:220px"></select>
+        <label>Từ ngày</label><input type="date" id="jhFrom">
+        <label>Đến ngày</label><input type="date" id="jhTo">
+        <label>Tính là ùn khi từ mức</label>
+        <select id="jhMinState">
+          <option value="2">Vàng trở lên (đông xe)</option>
+          <option value="4" selected>Đỏ trở lên (ùn tắc)</option>
+          <option value="5">Chỉ đỏ sẫm (nghiêm trọng)</option>
+        </select>
+        <label>Tối thiểu (m)</label>
+        <input type="number" id="jhMinLen" value="30" min="1" step="10" style="width:80px" title="Chiều dài đoạn ùn nằm trong GIS tối thiểu để vòng đó được tính là 'ùn'">
+        <button class="btn btn-primary" id="jhRunBtn" onclick="jhRunStats()">Thống kê</button>
+        <button class="btn btn-secondary" onclick="jhExport(this)">📥 Xuất Excel</button>
+      </div>
+      <div class="jh-status" id="jhStatsStatus"></div>
+      <div class="jh-warn">Tỷ lệ ùn = số vòng ùn / <b>số vòng có dữ liệu tươi</b> tại GIS đó (không tính vòng không có dữ liệu). Cột "% có dữ liệu" cho biết độ tin cậy: thấp nghĩa là nhà cung cấp ít khi có dữ liệu trực tiếp ở khu vực này.</div>
+      <div style="overflow-x:auto">
+        <table class="jh-table">
+          <thead><tr id="jhHead"></tr></thead>
+          <tbody id="jhBody"><tr><td class="jh-empty" colspan="10">Chưa có số liệu — chọn lớp GIS, khoảng ngày rồi bấm "Thống kê"</td></tr></tbody>
+        </table>
+      </div>
+      <div style="margin-top:.5rem"><button class="btn btn-secondary btn-sm" id="jhMore" style="display:none" onclick="jhShowMore()">Hiện thêm…</button></div>
+    </div>
+
+    <div class="jh-section">
+      <h3>🗺 Bản đồ</h3>
+      <div id="jhMap"></div>
+      <div class="jh-legend">
+        <span><i style="background:#FFC064"></i>Vàng — đông xe</span>
+        <span><i style="background:#E60000"></i>Đỏ — ùn tắc</span>
+        <span><i style="background:#9E1414"></i>Đỏ sẫm — ùn tắc nghiêm trọng</span>
+        <span><i style="background:rgba(120,140,255,.35);height:.7rem"></i>Vùng có dữ liệu tươi</span>
+        <span><i style="background:#2563eb"></i>GIS</span>
+      </div>
+    </div>
+
+
+    <div class="jh-section" id="jhDetail" style="display:none">
+      <div style="display:flex;justify-content:space-between;gap:.6rem;flex-wrap:wrap;align-items:center;margin-bottom:.6rem">
+        <h3 id="jhDetailTitle" style="margin:0"></h3>
+        <span>
+          <button class="btn btn-secondary btn-sm" id="jhJumpLast" onclick="jhJumpLast()">▶ Xem lại lần ùn gần nhất</button>
+          <button class="btn btn-secondary btn-sm" onclick="jhCloseDetail()">✕ Đóng</button>
+        </span>
+      </div>
+      <div class="jh-status" id="jhDetailInfo"></div>
+      <div style="font-size:.78rem;font-weight:700;margin:.6rem 0 .2rem">Theo khung giờ trong ngày (30 phút) — tỷ lệ vòng ùn</div>
+      <div class="jh-chart"><canvas id="jhSlotChart"></canvas></div>
+      <div style="font-size:.78rem;font-weight:700;margin:.8rem 0 .2rem">Theo ngày — tỷ lệ vòng ùn</div>
+      <div class="jh-chart"><canvas id="jhDayStatChart"></canvas></div>
+    </div>
+
+  </div>
+</main>
+
+<script src="https://unpkg.com/@vietmap/vietmap-gl-js@6.0.1/dist/vietmap-gl.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="app.js"></script>
+<script>
+const JH_COLORS = { 2: '#FFC064', 4: '#E60000', 5: '#9E1414' };
+const JH_STATE_NAME = { 0: '—', 2: 'Vàng', 4: 'Đỏ', 5: 'Đỏ sẫm' };
+let jhMap = null, jhMapReady = false;
+let jhCycles = [], jhCur = 0, jhTimer = null, jhBusy = false;
+let jhLayers = [], jhFeatures = [];   // jhFeatures: stats result rows
+let jhRows = [], jhShown = 50, jhSortKey = 'rate', jhSortDir = -1;
+let jhSelFeat = null, jhLastRep = null;
+let jhFrameCache = new Map();
+let jhDayChart = null, jhSlotChart = null, jhDayStatChart = null;
+
+// Ngày/giờ luôn hiển thị theo giờ Việt Nam (khớp cách máy chủ chia ngày), bất kể múi giờ trình duyệt.
+const jhFmt = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Ho_Chi_Minh', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function jhParts(ts) { const o = {}; jhFmt.formatToParts(new Date(ts * 1000)).forEach(p => { o[p.type] = p.value; }); return o; }
+const fmtDate = d => { const p = jhParts(d.getTime() / 1000); return `${p.year}-${p.month}-${p.day}`; };
+const fmtHM = ts => { const p = jhParts(ts); return `${p.hour}:${p.minute}`; };
+const fmtDT = ts => `${fmtDate(new Date(ts * 1000))} ${fmtHM(ts)}`;
+const fmtPct = v => (v * 100).toLocaleString('vi-VN', { maximumFractionDigits: 1 }) + '%';
+const fmtNum = (v, d = 0) => Number(v || 0).toLocaleString('vi-VN', { maximumFractionDigits: d });
+const dayStartUnix = s => Math.floor(new Date(s + 'T00:00:00+07:00').getTime() / 1000);
+
+function cssVar(name, fb) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb; }
+
+// ── Chế độ ───────────────────────────────────────────────────────────
+function jhSetMode(m) {
+  document.getElementById('jhTabReplay').classList.toggle('active', m === 'replay');
+  document.getElementById('jhTabStats').classList.toggle('active', m === 'stats');
+  document.getElementById('jhReplayPanel').style.display = m === 'replay' ? '' : 'none';
+  document.getElementById('jhStatsPanel').style.display = m === 'stats' ? '' : 'none';
+  if (m !== 'replay') jhStop();
+  if (m === 'stats') { jhShowFrame(-1); } else { jhCloseDetail(); jhShowFrame(jhCur, true); }
+  jhDrawOverlay();
+  if (jhMap) setTimeout(() => jhMap.resize(), 50);
+}
+function jhMode() { return document.getElementById('jhTabReplay').classList.contains('active') ? 'replay' : 'stats'; }
+
+// ── Bản đồ ───────────────────────────────────────────────────────────
+async function jhInitMap() {
+  try {
+    const settings = await apiFetch('/api/settings');
+    const apikey = settings && settings.vietmap_api_key;
+    if (!apikey) { document.getElementById('jhMap').textContent = 'Chưa cấu hình VietMap API Key trong Settings'; return; }
+    jhMap = new vietmapgl.Map({
+      container: 'jhMap',
+      style: `https://maps.vietmap.vn/maps/styles/lm/style.json?apikey=${apikey}`,
+      center: [106.700, 10.776], zoom: 11,
+    });
+    jhMap.addControl(new vietmapgl.NavigationControl(), 'top-right');
+    await new Promise(res => jhMap.on('load', res));
+    const empty = { type: 'FeatureCollection', features: [] };
+    jhMap.addSource('jh-cov', { type: 'geojson', data: empty });
+    jhMap.addSource('jh-lines', { type: 'geojson', data: empty });
+    jhMap.addSource('jh-gis', { type: 'geojson', data: empty });
+    jhMap.addSource('jh-sel', { type: 'geojson', data: empty });
+    jhMap.addLayer({ id: 'jh-cov-fill', type: 'fill', source: 'jh-cov', paint: { 'fill-color': '#788cff', 'fill-opacity': .12 } });
+    jhMap.addLayer({ id: 'jh-cov-line', type: 'line', source: 'jh-cov', paint: { 'line-color': '#788cff', 'line-width': .6, 'line-opacity': .5 } });
+    jhMap.addLayer({ id: 'jh-gis-fill', type: 'fill', source: 'jh-gis', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2563eb', 'fill-opacity': .08 } });
+    jhMap.addLayer({ id: 'jh-gis-line', type: 'line', source: 'jh-gis', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#2563eb', 'line-width': 1.6, 'line-opacity': .85 } });
+    jhMap.addLayer({ id: 'jh-gis-pt', type: 'circle', source: 'jh-gis', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#2563eb', 'circle-radius': 4, 'circle-stroke-color': '#fff', 'circle-stroke-width': 1 } });
+    jhMap.addLayer({
+      id: 'jh-lines', type: 'line', source: 'jh-lines', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': ['match', ['get', 's'], 2, JH_COLORS[2], 4, JH_COLORS[4], 5, JH_COLORS[5], '#888'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1.5, 14, 4, 17, 7],
+        'line-opacity': .95,
+      },
+    });
+    jhMap.addLayer({ id: 'jh-sel-fill', type: 'fill', source: 'jh-sel', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#ff00aa', 'fill-opacity': .12 } });
+    jhMap.addLayer({ id: 'jh-sel-line', type: 'line', source: 'jh-sel', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#ff00aa', 'line-width': 3 } });
+    jhMap.addLayer({ id: 'jh-sel-pt', type: 'circle', source: 'jh-sel', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#ff00aa', 'circle-radius': 7, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    jhMapReady = true;
+  } catch (e) {
+    document.getElementById('jhMap').textContent = 'Không khởi tạo được bản đồ: ' + e.message;
+  }
+}
+function jhSrc(id, data) { if (jhMapReady) jhMap.getSource(id).setData(data); }
+const JH_EMPTY = { type: 'FeatureCollection', features: [] };
+
+// Một feature GIS → GeoJSON (điểm: tâm; tuyến: LineString; vùng: Polygon).
+function jhFeatGeo(f) {
+  if (f.kind === 'point' || (f.lat && f.lng && !(f.line && f.line.length))) return { type: 'Feature', properties: { id: f.id }, geometry: { type: 'Point', coordinates: [f.lng, f.lat] } };
+  const line = f.line || [];
+  if (f.kind === 'polygon' && line.length >= 3) return { type: 'Feature', properties: { id: f.id }, geometry: { type: 'Polygon', coordinates: [[...line, line[0]]] } };
+  if (line.length >= 2) return { type: 'Feature', properties: { id: f.id }, geometry: { type: 'LineString', coordinates: line } };
+  return null;
+}
+function jhFeatBounds(g) {
+  const pts = [];
+  (function walk(c) { if (typeof c[0] === 'number') pts.push(c); else c.forEach(walk); })(g.geometry.coordinates);
+  const b = new vietmapgl.LngLatBounds(pts[0], pts[0]);
+  pts.forEach(p => b.extend(p));
+  return b;
+}
+function jhDrawOverlay() {
+  if (!jhMapReady) return;
+  const id = document.getElementById('jhOverlayLayer').value;
+  const layer = jhLayers.find(l => l.id === (jhMode() === 'stats' ? document.getElementById('jhLayer').value : id));
+  const feats = layer ? (layer.features || []).map(jhFeatGeo).filter(Boolean) : [];
+  jhSrc('jh-gis', { type: 'FeatureCollection', features: feats });
+}
+
+// ── Xem lại ──────────────────────────────────────────────────────────
+async function jhLoadOverview() {
+  const sel = document.getElementById('jhDay');
+  let ov;
+  try { ov = await apiFetch('/api/jamhist/overview'); } catch (e) { toast('Lỗi tải danh sách ngày: ' + e.message, 'error'); return; }
+  const days = (ov && ov.days) || [];
+  if (!days.length) {
+    sel.innerHTML = '<option value="">— Chưa có dữ liệu —</option>';
+    document.getElementById('jhFrameInfo').textContent = 'Chưa có dữ liệu lịch sử. Bật bộ thu thập ở Admin Config → "Lưu lịch sử Live Traffic" (mặc định đang tắt) và chờ vài vòng.';
+    return;
+  }
+  sel.innerHTML = days.slice().reverse().map(d => `<option value="${escHtml(d.date)}">${escHtml(d.date)} (${d.cycles} vòng)</option>`).join('');
+  await jhLoadDay();
+}
+async function jhLoadDay() {
+  jhStop();
+  const date = document.getElementById('jhDay').value;
+  if (!date) return;
+  let r;
+  try { r = await apiFetch('/api/jamhist/cycles?date=' + encodeURIComponent(date)); } catch (e) { toast('Lỗi: ' + e.message, 'error'); return; }
+  jhCycles = (r && r.cycles) || [];
+  jhFrameCache.clear();
+  const sl = document.getElementById('jhSlider');
+  sl.max = Math.max(0, jhCycles.length - 1);
+  jhRenderDayChart();
+  if (!jhCycles.length) { document.getElementById('jhFrameInfo').textContent = 'Ngày này không có vòng thu thập nào.'; document.getElementById('jhTime').textContent = '—'; jhSrc('jh-lines', JH_EMPTY); return; }
+  jhCur = jhCycles.length - 1;
+  sl.value = jhCur;
+  await jhShowFrame(jhCur, true);
+}
+function jhRenderDayChart() {
+  const ctx = document.getElementById('jhDayChart');
+  if (jhDayChart) jhDayChart.destroy();
+  const txt = cssVar('--text-muted', '#888'), grid = 'rgba(128,128,128,.2)';
+  jhDayChart = new Chart(ctx, {
+    type: 'bar',
+    data: { labels: jhCycles.map(c => fmtHM(c.ts)), datasets: [{ label: 'Đoạn ùn (km)', data: jhCycles.map(c => c.jamKm), backgroundColor: jhCycles.map((c, i) => i === jhCur ? '#ff00aa' : '#e66a5a'), borderWidth: 0 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${fmtNum(c.parsed.y, 1)} km ùn · ${jhCycles[c.dataIndex].fresh} ô tươi` } } },
+      onClick: (_e, els) => { if (els.length) { jhStop(); jhSlide(els[0].index); } },
+      scales: { x: { ticks: { color: txt, maxTicksLimit: 24, font: { size: 10 } }, grid: { display: false } }, y: { beginAtZero: true, ticks: { color: txt, font: { size: 10 } }, grid: { color: grid } } },
+    },
+  });
+}
+function jhMarkCurrentOnChart() {
+  if (!jhDayChart) return;
+  jhDayChart.data.datasets[0].backgroundColor = jhCycles.map((_c, i) => i === jhCur ? '#ff00aa' : '#e66a5a');
+  jhDayChart.update('none');
+}
+async function jhFetchFrame(ts, cov) {
+  const key = ts + (cov ? 'c' : '');
+  if (jhFrameCache.has(key)) return jhFrameCache.get(key);
+  const fr = await apiFetch('/api/jamhist/frame?ts=' + ts + (cov ? '&coverage=1' : ''));
+  if (jhFrameCache.size > 80) jhFrameCache.clear();
+  jhFrameCache.set(key, fr);
+  return fr;
+}
+async function jhShowFrame(idx, _force) {
+  if (idx < 0 || !jhCycles.length) { jhSrc('jh-lines', JH_EMPTY); jhSrc('jh-cov', JH_EMPTY); return; }
+  jhCur = idx;
+  const c = jhCycles[idx];
+  document.getElementById('jhSlider').value = idx;
+  document.getElementById('jhTime').textContent = fmtDT(c.ts);
+  jhMarkCurrentOnChart();
+  const cov = document.getElementById('jhCoverage').checked;
+  const my = ++jhShowFrame.seq || (jhShowFrame.seq = 1);
+  let fr;
+  try { fr = await jhFetchFrame(c.ts, cov); } catch (e) { document.getElementById('jhFrameInfo').textContent = 'Lỗi tải khung hình: ' + e.message; return; }
+  if (my !== jhShowFrame.seq || !fr) return;
+  jhSrc('jh-lines', fr.lines || JH_EMPTY);
+  jhSrc('jh-cov', cov ? (fr.coverage || JH_EMPTY) : JH_EMPTY);
+  document.getElementById('jhFrameInfo').textContent =
+    `Vòng ${fmtDT(fr.cycleTs)} · ${fmtNum(fr.freshTiles)} ô có dữ liệu tươi · tổng đoạn ùn ${fmtNum(fr.jamKm, 1)} km`;
+}
+function jhSlide(v) { jhShowFrame(parseInt(v, 10)); }
+function jhStep(d) { jhStop(); const n = Math.min(jhCycles.length - 1, Math.max(0, jhCur + d)); jhShowFrame(n); }
+function jhStop() { if (jhTimer) { clearTimeout(jhTimer); jhTimer = null; } const b = document.getElementById('jhPlay'); if (b) b.textContent = '▶ Phát'; }
+function jhTogglePlay() {
+  if (jhTimer) { jhStop(); return; }
+  if (!jhCycles.length) return;
+  if (jhCur >= jhCycles.length - 1) jhCur = 0;
+  document.getElementById('jhPlay').textContent = '⏸ Dừng';
+  const tick = async () => {
+    if (jhCur >= jhCycles.length - 1) { jhStop(); return; }
+    await jhShowFrame(jhCur + 1);       // đợi khung hình tải xong rồi mới hẹn khung tiếp
+    if (!document.getElementById('jhPlay').textContent.startsWith('⏸')) return;
+    jhTimer = setTimeout(tick, parseInt(document.getElementById('jhSpeed').value, 10) || 700);
+  };
+  jhTimer = setTimeout(tick, 50);
+}
+async function jhGoTo(ts) {
+  jhSetMode('replay');
+  const date = fmtDate(new Date(ts * 1000));
+  const sel = document.getElementById('jhDay');
+  if (![...sel.options].some(o => o.value === date)) { toast('Ngày ' + date + ' không có trong dữ liệu', 'error'); return; }
+  if (sel.value !== date) { sel.value = date; await jhLoadDay(); }
+  let best = 0;
+  jhCycles.forEach((c, i) => { if (Math.abs(c.ts - ts) < Math.abs(jhCycles[best].ts - ts)) best = i; });
+  await jhShowFrame(best, true);
+  window.scrollTo({ top: 0, behavior: 'smooth' });
+}
+
+// ── Thống kê GIS ─────────────────────────────────────────────────────
+async function jhLoadLayers() {
+  try { jhLayers = await apiFetch('/api/gis/data') || []; } catch (_) { jhLayers = []; }
+  const opts = jhLayers.length ? jhLayers.map(l => `<option value="${escHtml(l.id)}">${escHtml(l.name)} (${(l.features || []).length})</option>`).join('') : '<option value="">— Chưa có lớp GIS —</option>';
+  document.getElementById('jhLayer').innerHTML = opts;
+  document.getElementById('jhOverlayLayer').innerHTML = '<option value="">— Không phủ —</option>' + (jhLayers.length ? opts : '');
+  document.getElementById('jhLayer').onchange = () => { jhDrawOverlay(); };
+}
+function jhDefaultDates() {
+  const to = new Date(), from = new Date(Date.now() - 6 * 86400000);
+  document.getElementById('jhFrom').value = fmtDate(from);
+  document.getElementById('jhTo').value = fmtDate(to);
+}
+function jhStatQuery(extra) {
+  const layerId = document.getElementById('jhLayer').value;
+  const f = document.getElementById('jhFrom').value, t = document.getElementById('jhTo').value;
+  if (!layerId) { toast('Chọn lớp GIS', 'error'); return null; }
+  if (!f || !t) { toast('Chọn khoảng ngày', 'error'); return null; }
+  const from = dayStartUnix(f), to = dayStartUnix(t) + 86400 - 1;
+  if (to < from) { toast('Khoảng ngày không hợp lệ', 'error'); return null; }
+  if ((to - from) / 86400 > 31) { toast('Khoảng ngày tối đa 31 ngày', 'error'); return null; }
+  const q = new URLSearchParams({
+    layerId, from: String(from), to: String(to),
+    minState: document.getElementById('jhMinState').value,
+    minLenM: document.getElementById('jhMinLen').value || '30',
+  });
+  if (extra) Object.entries(extra).forEach(([k, v]) => q.set(k, v));
+  return q;
+}
+const JH_COLS = [
+  ['label', 'Tên', 0], ['kind', 'Loại', 0], ['cov', '% có dữ liệu', 1], ['jammed', 'Vòng ùn', 1], ['rate', 'Tỷ lệ ùn', 1],
+  ['avgJamLenM', 'Dài ùn TB (m)', 1], ['maxJamLenM', 'Dài ùn max (m)', 1], ['worstState', 'Mức nặng nhất', 1], ['lastJam', 'Lần ùn gần nhất', 0],
+];
+const JH_KIND = { point: 'Điểm', segment: 'Tuyến', polygon: 'Vùng' };
+function jhRenderHead() {
+  document.getElementById('jhHead').innerHTML = JH_COLS.map(([k, t]) =>
+    `<th onclick="jhSort('${k}')">${t}${jhSortKey === k ? (jhSortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('');
+}
+function jhSort(k) { if (jhSortKey === k) jhSortDir = -jhSortDir; else { jhSortKey = k; jhSortDir = (k === 'label' || k === 'kind') ? 1 : -1; } jhRenderTable(); }
+function jhVal(f, k) {
+  if (k === 'cov') return f.cycles ? f.covered / f.cycles : 0;
+  if (k === 'lastJam') return f.lastJam ? Date.parse(f.lastJam) : 0;
+  return f[k];
+}
+function jhRenderTable() {
+  jhRenderHead();
+  const body = document.getElementById('jhBody');
+  if (!jhRows.length) { body.innerHTML = '<tr><td class="jh-empty" colspan="10">Không có điểm/tuyến/vùng nào để thống kê</td></tr>'; document.getElementById('jhMore').style.display = 'none'; return; }
+  const rows = jhRows.slice().sort((a, b) => {
+    const x = jhVal(a, jhSortKey), y = jhVal(b, jhSortKey);
+    if (typeof x === 'string') return jhSortDir * x.localeCompare(y, 'vi');
+    return jhSortDir * ((x || 0) - (y || 0));
+  });
+  body.innerHTML = rows.slice(0, jhShown).map(f => {
+    const cov = f.cycles ? f.covered / f.cycles : 0;
+    const ws = f.worstState ? `<span class="jh-badge" style="background:${JH_COLORS[f.worstState] || '#888'};${f.worstState === 2 ? 'color:#222' : ''}">${JH_STATE_NAME[f.worstState]}</span>` : '—';
+    const last = f.lastJam ? fmtDT(Date.parse(f.lastJam) / 1000) : '—';
+    const lowCov = f.covered === 0 ? ' title="Không có dữ liệu tươi trong khoảng này — không thể kết luận"' : '';
+    return `<tr class="jh-r ${jhSelFeat === f.id ? 'jh-sel' : ''}" data-id="${escHtml(f.id)}" onclick="jhSelect(this.dataset.id)">
+      <td>${escHtml(f.label || f.id)}</td><td>${escHtml(JH_KIND[f.kind] || f.kind)}</td>
+      <td${lowCov}>${fmtPct(cov)} <span class="jh-status">(${fmtNum(f.covered)}/${fmtNum(f.cycles)})</span></td>
+      <td>${fmtNum(f.jammed)}</td><td><b>${f.covered ? fmtPct(f.rate) : '—'}</b></td>
+      <td>${f.jammed ? fmtNum(f.avgJamLenM) : '—'}</td><td>${f.jammed ? fmtNum(f.maxJamLenM) : '—'}</td><td>${ws}</td><td>${last}</td></tr>`;
+  }).join('');
+  document.getElementById('jhMore').style.display = rows.length > jhShown ? '' : 'none';
+}
+function jhShowMore() { jhShown += 100; jhRenderTable(); }
+async function jhRunStats() {
+  const q = jhStatQuery();
+  if (!q) return;
+  const btn = document.getElementById('jhRunBtn'), st = document.getElementById('jhStatsStatus');
+  btn.disabled = true; st.textContent = '⏳ Đang tính…';
+  const t0 = performance.now();
+  try {
+    const rep = await apiFetch('/api/jamhist/gis-stats?' + q.toString());
+    jhLastRep = rep;
+    jhRows = (rep && rep.features) || [];
+    jhShown = 50; jhSelFeat = null;
+    jhCloseDetail();
+    jhRenderTable();
+    jhDrawOverlay();
+    const sec = ((performance.now() - t0) / 1000).toFixed(1);
+    st.textContent = rep && rep.noData
+      ? 'Không có dữ liệu thu thập trong khoảng ngày này.'
+      : `${fmtNum(rep.cycles)} vòng thu thập · ${fmtNum(jhRows.length)} điểm/tuyến/vùng · ngưỡng ≥ ${JH_STATE_NAME[rep.minState]}, ≥ ${fmtNum(rep.minLenM)} m` +
+        (rep.skippedFeatures ? ` · bỏ qua ${rep.skippedFeatures} đối tượng không có hình dạng hợp lệ` : '') + ` · ${sec}s`;
+  } catch (e) {
+    st.textContent = ''; toast('Lỗi thống kê: ' + e.message, 'error');
+  } finally { btn.disabled = false; }
+}
+async function jhExport(btn) {
+  const q = jhStatQuery();
+  if (!q) return;
+  const label = btn.textContent; btn.disabled = true; btn.textContent = '⏳ Đang xuất…';
+  try {
+    const token = getToken();
+    const res = await fetch('/api/jamhist/gis-stats/export?' + q.toString(), { headers: token ? { Authorization: 'Bearer ' + token } : {} });
+    if (!res.ok) throw new Error(await res.text());
+    const blob = await res.blob();
+    let name = 'live-traffic-gis.xlsx';
+    const m = (res.headers.get('Content-Disposition') || '').match(/filename="([^"]+)"/);
+    if (m) name = m[1];
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) { toast('Lỗi xuất Excel: ' + e.message, 'error'); }
+  finally { btn.disabled = false; btn.textContent = label; }
+}
+
+// ── Chi tiết 1 đối tượng ─────────────────────────────────────────────
+async function jhSelect(id) {
+  jhSelFeat = id;
+  jhRenderTable();
+  const layer = jhLayers.find(l => l.id === document.getElementById('jhLayer').value);
+  const gf = layer && (layer.features || []).find(f => f.id === id);
+  const g = gf ? jhFeatGeo(gf) : null;
+  if (g && jhMapReady) {
+    jhSrc('jh-sel', { type: 'FeatureCollection', features: [g] });
+    if (g.geometry.type === 'Point') jhMap.easeTo({ center: g.geometry.coordinates, zoom: Math.max(jhMap.getZoom(), 15) });
+    else jhMap.fitBounds(jhFeatBounds(g), { padding: 60, maxZoom: 17 });
+  }
+  const q = jhStatQuery({ featureId: id });
+  if (!q) return;
+  const box = document.getElementById('jhDetail');
+  box.style.display = '';
+  const row = jhRows.find(f => f.id === id);
+  document.getElementById('jhDetailTitle').textContent = '📍 ' + ((row && row.label) || id);
+  document.getElementById('jhDetailInfo').textContent = '⏳ Đang tải chi tiết…';
+  let rep;
+  try { rep = await apiFetch('/api/jamhist/gis-stats?' + q.toString()); } catch (e) { document.getElementById('jhDetailInfo').textContent = 'Lỗi: ' + e.message; return; }
+  if (jhSelFeat !== id) return;
+  const f = rep && rep.features && rep.features[0];
+  if (!f) { document.getElementById('jhDetailInfo').textContent = 'Không có số liệu.'; return; }
+  document.getElementById('jhDetailInfo').textContent =
+    `${fmtNum(f.covered)}/${fmtNum(f.cycles)} vòng có dữ liệu tươi · ${fmtNum(f.jammed)} vòng ùn (${f.covered ? fmtPct(f.rate) : '—'}) · ` +
+    `nặng nhất: vàng ${f.cyclesWorst2 || 0} · đỏ ${f.cyclesWorst4 || 0} · đỏ sẫm ${f.cyclesWorst5 || 0} vòng`;
+  document.getElementById('jhJumpLast').style.display = f.lastJam ? '' : 'none';
+  document.getElementById('jhJumpLast').dataset.ts = f.lastJam ? String(Math.floor(Date.parse(f.lastJam) / 1000)) : '';
+  jhRenderDetailCharts(f);
+  document.getElementById('jhMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+function jhBarChart(canvasId, prev, labels, rates, tips) {
+  if (prev) prev.destroy();
+  const txt = cssVar('--text-muted', '#888'), grid = 'rgba(128,128,128,.2)';
+  return new Chart(document.getElementById(canvasId), {
+    type: 'bar',
+    data: { labels, datasets: [{ data: rates, backgroundColor: rates.map(r => r == null ? 'rgba(128,128,128,.25)' : (r >= .5 ? '#9E1414' : r >= .2 ? '#E60000' : '#e6a15a')), borderWidth: 0 }] },
+    options: {
+      responsive: true, maintainAspectRatio: false, animation: false,
+      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => tips[c.dataIndex] } } },
+      scales: { x: { ticks: { color: txt, maxRotation: 60, autoSkip: true, maxTicksLimit: 31, font: { size: 10 } }, grid: { display: false } },
+        y: { beginAtZero: true, max: 100, ticks: { color: txt, callback: v => v + '%', font: { size: 10 } }, grid: { color: grid } } },
+    },
+  });
+}
+function jhRenderDetailCharts(f) {
+  const slots = f.slots || [], days = f.days || [];
+  const tip = s => s.covered ? `${s.jammed}/${s.covered} vòng ùn` + (s.jammed ? ` · dài TB ${fmtNum(s.avgJamLenM)} m` : '') : 'Không có dữ liệu tươi';
+  jhSlotChart = jhBarChart('jhSlotChart', jhSlotChart, slots.map(s => s.label), slots.map(s => s.covered ? s.jammed / s.covered * 100 : null), slots.map(tip));
+  jhDayStatChart = jhBarChart('jhDayStatChart', jhDayStatChart, days.map(d => d.date), days.map(d => d.covered ? d.jammed / d.covered * 100 : null), days.map(tip));
+}
+function jhJumpLast() {
+  const ts = parseInt(document.getElementById('jhJumpLast').dataset.ts, 10);
+  if (ts) jhGoTo(ts);
+}
+function jhCloseDetail() {
+  jhSelFeat = null;
+  document.getElementById('jhDetail').style.display = 'none';
+  jhSrc('jh-sel', JH_EMPTY);
+  if (document.getElementById('jhBody').children.length && jhRows.length) jhRenderTable();
+}
+
+(async () => {
+  await initApp('thong_ke');
+  jhDefaultDates();
+  jhRenderHead();
+  await Promise.all([jhInitMap(), jhLoadLayers()]);
+  await jhLoadOverview();
+})();
+</script>
+</body>
+</html>
