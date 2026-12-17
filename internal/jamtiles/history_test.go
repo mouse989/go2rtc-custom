@@ -419,3 +419,61 @@ func mustSegs(t *testing.T, at time.Time) []*hseg {
 	t.Cleanup(func() { closeSegs(segs) })
 	return segs
 }
+
+func TestGisStatsEpisodesAndMinDuration(t *testing.T) {
+	setupHistory(t)
+	lng, lat := tileCenter()
+	layer := &gis.Layer{Name: "Đợt ùn"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	pt := &gis.Feature{LayerID: layer.ID, Label: "Nút B", Kind: gis.FeatureKindPoint, Lat: lat, Lng: lng, RadiusM: 100}
+	if err := gis.CreateFeature(pt); err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 12, 17, 8, 0, 0, 0, vn)
+	at := func(i int) time.Time { return base.Add(time.Duration(i) * 5 * time.Minute) }
+	jam := func(i int) fixCycle { return fixCycle{at: at(i), obs: []fixObs{{histTile, true, jamLine(4)}}} }
+	writeFixture(t, []fixCycle{
+		jam(0), jam(1), // episode 1: 10 min
+		{at: at(2), obs: []fixObs{{histTile, true, nil}}}, // live, free → ends the run
+		jam(3), jam(4), jam(5), // episode 2: 15 min
+		{at: at(6), obs: nil}, // no live data → ends the run (unknown is not "still jammed")
+		jam(7),                // episode 3: 5 min
+		jam(20),               // collector was off for an hour → a separate 5 min episode
+	})
+	from, to := base.Add(-time.Hour), base.Add(3*time.Hour)
+	run := func(minDur float64) FeatureStat {
+		rep, err := computeGisStats(StatParams{LayerID: layer.ID, From: from, To: to, MinState: 4, MinLenM: 30, MinDurMin: minDur, OnlyFeat: pt.ID})
+		if err != nil || len(rep.Features) != 1 {
+			t.Fatalf("stats: %v %+v", err, rep)
+		}
+		return rep.Features[0]
+	}
+	f := run(0)
+	if f.Episodes != 4 || f.Jammed != 7 || math.Abs(f.LongestMin-15) > 1e-6 || math.Abs(f.TotalMin-35) > 1e-6 {
+		t.Errorf("no filter: episodes=%d jammed=%d longest=%.1f total=%.1f, want 4/7/15/35", f.Episodes, f.Jammed, f.LongestMin, f.TotalMin)
+	}
+	f = run(10)
+	if f.Episodes != 2 || f.Jammed != 5 || math.Abs(f.TotalMin-25) > 1e-6 || len(f.EpisodeList) != 2 || f.EpisodeList[0].DurMin != 15 || f.EpisodeList[0].Cycles != 3 {
+		t.Errorf(">=10 min: episodes=%d jammed=%d total=%.1f list=%+v", f.Episodes, f.Jammed, f.TotalMin, f.EpisodeList)
+	}
+	if want := at(3).Unix(); f.EpisodeList[0].StartTS != want {
+		t.Errorf("longest episode starts %d, want %d", f.EpisodeList[0].StartTS, want)
+	}
+	f = run(15)
+	if f.Episodes != 1 || f.Jammed != 3 || f.Rate <= 0 {
+		t.Errorf(">=15 min: episodes=%d jammed=%d rate=%.2f", f.Episodes, f.Jammed, f.Rate)
+	}
+	for _, ft := range f.JamLines.Features { // lines only from the kept episode's cycles
+		if ft.Properties["n"] != 3 {
+			t.Fatalf(">=15 min: cell counted %v cycles, want 3", ft.Properties["n"])
+		}
+	}
+	if sl := f.Slots[16]; sl.Jammed != 3 {
+		t.Errorf("slot 08:00 jammed %d, want 3", sl.Jammed)
+	}
+	if f = run(30); f.Episodes != 0 || f.Jammed != 0 || f.LongestMin != 0 {
+		t.Errorf(">=30 min must drop everything: %+v", f)
+	}
+}

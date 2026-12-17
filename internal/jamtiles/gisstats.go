@@ -202,6 +202,9 @@ type StatParams struct {
 	MinLenM  float64 // metres of such lines inside the feature for a cycle to count
 	Zoom     int     // 0 = auto
 	OnlyFeat string  // restrict to one feature ID
+	// MinDurMin > 0: only "episodes" (runs of consecutive jammed cycles) lasting at least this
+	// many minutes count as jammed; shorter ones are ignored everywhere (rate, slots, days, lines).
+	MinDurMin float64
 }
 
 // FeatureStat is one feature's result.
@@ -231,8 +234,25 @@ type FeatureStat struct {
 	Days  []DayStat  `json:"days,omitempty"`
 	// JamLines: the recorded jam (≥ MinState) inside the feature as short LineStrings with
 	// properties n (cycles jammed), n2/n4/n5 (cycles by state), s (worst state), last (unix).
+	// Episodes: runs of consecutive jammed cycles (a no-data cycle or a gap in the collection
+	// ends a run) that satisfy MinDurMin; duration = first→last sample + one cycle interval.
+	Episodes          int            `json:"episodes"`
+	LongestMin        float64        `json:"longestMin"`
+	TotalMin          float64        `json:"totalMin"`
+	EpisodeList       []Episode      `json:"episodeList,omitempty"` // single feature only, longest first
 	JamLines          *geoCollection `json:"jamLines,omitempty"`
 	JamLinesTruncated bool           `json:"jamLinesTruncated,omitempty"`
+}
+
+// Episode is one continuous jam of a feature.
+type Episode struct {
+	Start      string  `json:"start"`
+	End        string  `json:"end"`
+	StartTS    int64   `json:"startTs"`
+	DurMin     float64 `json:"durMin"`
+	Cycles     int     `json:"cycles"`
+	MaxLenM    float64 `json:"maxLenM"`
+	WorstState int     `json:"worstState"`
 }
 
 // SlotStat is one 30-minute slot of the day (Vietnam time).
@@ -262,6 +282,7 @@ type StatsReport struct {
 	To         string        `json:"to"`
 	MinState   int           `json:"minState"`
 	MinLenM    float64       `json:"minLenM"`
+	MinDurMin  float64       `json:"minDurMin"`
 	Features   []FeatureStat `json:"features"`
 	NoData     bool          `json:"noData,omitempty"`
 	Skipped    int           `json:"skippedFeatures,omitempty"` // no usable shape / too many tiles
@@ -292,7 +313,7 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		return nil, fmt.Errorf("gis layer not found: %s", p.LayerID)
 	}
 	rep := &StatsReport{LayerID: p.LayerID, LayerName: layer.Name, From: p.From.Format(time.RFC3339), To: p.To.Format(time.RFC3339),
-		MinState: p.MinState, MinLenM: p.MinLenM, Features: []FeatureStat{}}
+		MinState: p.MinState, MinLenM: p.MinLenM, MinDurMin: p.MinDurMin, Features: []FeatureStat{}}
 	segs, zoom, err := openSegments(p.From, p.To, p.Zoom)
 	if err != nil {
 		return nil, err
@@ -337,10 +358,6 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 	for i := range agg {
 		agg[i] = map[int64]*cycAgg{}
 	}
-	var hot *hotAgg
-	if p.OnlyFeat != "" && len(feats) == 1 {
-		hot = newHotAgg()
-	}
 	tiles := make([]Tile, 0, len(byTile))
 	for t := range byTile {
 		tiles = append(tiles, t)
@@ -354,19 +371,12 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 	for _, t := range tiles {
 		idx := byTile[t]
 		var lastLens map[int][6]float64
-		var lastSubs []hotSub
 		err := walkTile(segs, t.X, t.Y, fromU, toU, func(o tileObs) {
 			if !o.Same || lastLens == nil { // geometry changed → evaluate every feature on this tile
 				lastLens = map[int][6]float64{}
 				for _, fi := range idx {
 					lastLens[fi] = feats[fi].lensInside(t, o.Pieces)
 				}
-				if hot != nil {
-					lastSubs = feats[0].subSegs(t, o.Pieces, p.MinState)
-				}
-			}
-			if hot != nil {
-				hot.add(lastSubs, o.TS)
 			}
 			for _, fi := range idx {
 				a := agg[fi][o.TS]
@@ -386,52 +396,99 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		}
 	}
 
+	interval := medianInterval(cycles)
 	for fi, f := range feats {
 		st := FeatureStat{ID: f.ID, Label: f.Label, Kind: f.Kind, Lat: f.Lat, Lng: f.Lng, Line: f.Line, RadiusM: f.RadiusM,
 			Tiles: len(f.tiles), Cycles: len(cycles)}
+		n := len(cycles)
+		covered := make([]bool, n)
+		atLeast := make([]float64, n)
+		heaviest := make([]int, n) // heaviest state ≥ MinState with ≥ 1 m
+		nonGreen := make([]float64, n)
+		var lens = make([][6]float64, n)
+		jam := make([]bool, n)
+		for i, cy := range cycles {
+			a := agg[fi][cy.TS]
+			if a == nil || a.fresh == 0 {
+				continue
+			}
+			covered[i] = true
+			lens[i] = a.l
+			if a.fresh >= len(f.tiles) {
+				st.Full++
+			}
+			for s := p.MinState; s <= 5; s++ {
+				atLeast[i] += a.l[s]
+			}
+			nonGreen[i] = a.l[2] + a.l[4] + a.l[5]
+			for _, s := range []int{5, 4, 2} {
+				if s >= p.MinState && a.l[s] >= 1 {
+					heaviest[i] = s
+					break
+				}
+			}
+			jam[i] = atLeast[i] >= p.MinLenM
+		}
+		// episodes = runs of consecutive jammed cycles; short ones are dropped when MinDurMin is set
+		keep := make([]bool, n)
+		var eps []Episode
+		for _, r := range jamRuns(cycles, jam, interval) {
+			dur := float64(cycles[r[1]].TS-cycles[r[0]].TS+interval) / 60
+			if p.MinDurMin > 0 && dur+1e-9 < p.MinDurMin {
+				continue
+			}
+			ep := Episode{StartTS: cycles[r[0]].TS, DurMin: dur, Cycles: r[1] - r[0] + 1,
+				Start: time.Unix(cycles[r[0]].TS, 0).In(vn).Format(time.RFC3339),
+				End:   time.Unix(cycles[r[1]].TS, 0).In(vn).Format(time.RFC3339)}
+			for i := r[0]; i <= r[1]; i++ {
+				keep[i] = true
+				ep.MaxLenM = math.Max(ep.MaxLenM, atLeast[i])
+				if heaviest[i] > ep.WorstState {
+					ep.WorstState = heaviest[i]
+				}
+			}
+			st.Episodes++
+			st.TotalMin += dur
+			st.LongestMin = math.Max(st.LongestMin, dur)
+			eps = append(eps, ep)
+		}
 		var lenSum float64
 		var slotCov, slotJam [48]int
 		var slotLen [48]float64
 		dayCov, dayJam := map[string]int{}, map[string]int{}
 		dayLen := map[string]float64{}
 		var lastJam int64
-		for _, cy := range cycles {
-			a := agg[fi][cy.TS]
-			if a == nil || a.fresh == 0 {
+		keepTS := map[int64]bool{}
+		for i, cy := range cycles {
+			if !covered[i] {
 				continue
 			}
 			st.Covered++
-			if a.fresh >= len(f.tiles) {
-				st.Full++
-			}
 			lt := time.Unix(cy.TS, 0).In(vn)
 			slot := (lt.Hour()*60 + lt.Minute()) / 30
 			day := lt.Format("2006-01-02")
 			slotCov[slot]++
 			dayCov[day]++
-			var atLeast float64
-			for s := p.MinState; s <= 5; s++ {
-				atLeast += a.l[s]
-			}
 			// worst = the heaviest state present (>= 1 m) in a cycle with at least MinLenM of
-			// non-green line; jammed = at least MinLenM of lines at MinState or worse.
+			// non-green line (without a duration filter) / in a kept episode (with one).
 			worst := 0
-			if a.l[2]+a.l[4]+a.l[5] >= p.MinLenM {
+			if (p.MinDurMin <= 0 && nonGreen[i] >= p.MinLenM) || (p.MinDurMin > 0 && keep[i]) {
 				for _, s := range []int{5, 4, 2} {
-					if a.l[s] >= 1 {
+					if lens[i][s] >= 1 {
 						worst = s
 						break
 					}
 				}
 			}
-			if atLeast >= p.MinLenM {
+			if keep[i] {
 				st.Jammed++
-				lenSum += atLeast
-				st.MaxLenM = math.Max(st.MaxLenM, atLeast)
+				keepTS[cy.TS] = true
+				lenSum += atLeast[i]
+				st.MaxLenM = math.Max(st.MaxLenM, atLeast[i])
 				slotJam[slot]++
-				slotLen[slot] += atLeast
+				slotLen[slot] += atLeast[i]
 				dayJam[day]++
-				dayLen[day] += atLeast
+				dayLen[day] += atLeast[i]
 				if cy.TS > lastJam {
 					lastJam = cy.TS
 				}
@@ -457,11 +514,35 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		if lastJam > 0 {
 			st.LastJam = time.Unix(lastJam, 0).In(vn).Format(time.RFC3339)
 		}
-		if hot != nil {
-			fc, trunc := hot.collection()
-			st.JamLines, st.JamLinesTruncated = &fc, trunc
-		}
 		if p.OnlyFeat != "" {
+			sort.SliceStable(eps, func(i, j int) bool { return eps[i].DurMin > eps[j].DurMin })
+			if len(eps) > 200 {
+				eps = eps[:200]
+			}
+			st.EpisodeList = eps
+			if len(feats) == 1 {
+				hot := newHotAgg()
+				var herr error
+				for _, t := range f.tiles {
+					var subs []hotSub
+					herr = walkTile(segs, t.X, t.Y, fromU, toU, func(o tileObs) {
+						if !o.Same || subs == nil {
+							subs = f.subSegs(t, o.Pieces, p.MinState)
+							if subs == nil {
+								subs = []hotSub{}
+							}
+						}
+						if keepTS[o.TS] {
+							hot.add(subs, o.TS)
+						}
+					})
+					if herr != nil {
+						return nil, herr
+					}
+				}
+				fc, trunc := hot.collection()
+				st.JamLines, st.JamLinesTruncated = &fc, trunc
+			}
 			for i := 0; i < 48; i++ {
 				ss := SlotStat{Slot: i, Label: fmt.Sprintf("%02d:%02d", i/2, (i%2)*30), Covered: slotCov[i], Jammed: slotJam[i]}
 				if slotJam[i] > 0 {
@@ -481,4 +562,48 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		rep.Features = append(rep.Features, st)
 	}
 	return rep, nil
+}
+
+// medianInterval is the usual spacing (seconds) between consecutive cycles (default 300).
+func medianInterval(cs []CycleRec) int64 {
+	if len(cs) < 2 {
+		return 300
+	}
+	d := make([]int64, 0, len(cs)-1)
+	for i := 1; i < len(cs); i++ {
+		if g := cs[i].TS - cs[i-1].TS; g > 0 {
+			d = append(d, g)
+		}
+	}
+	if len(d) == 0 {
+		return 300
+	}
+	sort.Slice(d, func(i, j int) bool { return d[i] < d[j] })
+	return d[len(d)/2]
+}
+
+// jamRuns returns [first,last] index pairs of maximal runs of consecutive jammed cycles. Two
+// neighbouring cycles are consecutive only when no collection was missed between them (spacing
+// ≤ 1.5 × interval); a live-but-not-jammed or a no-data cycle ends a run.
+func jamRuns(cs []CycleRec, jam []bool, interval int64) [][2]int {
+	var out [][2]int
+	start := -1
+	maxGap := interval + interval/2
+	for i := range cs {
+		if jam[i] && start >= 0 && cs[i].TS-cs[i-1].TS > maxGap {
+			out = append(out, [2]int{start, i - 1})
+			start = -1
+		}
+		switch {
+		case jam[i] && start < 0:
+			start = i
+		case !jam[i] && start >= 0:
+			out = append(out, [2]int{start, i - 1})
+			start = -1
+		}
+	}
+	if start >= 0 {
+		out = append(out, [2]int{start, len(cs) - 1})
+	}
+	return out
 }
