@@ -201,8 +201,13 @@
           <option value="4" selected>Đỏ trở lên (ùn tắc)</option>
           <option value="5">Chỉ đỏ sẫm (nghiêm trọng)</option>
         </select>
+        <label>Cách đo chiều dài</label>
+        <select id="jhLenMode" title="Tổng: cộng chiều dài mọi đoạn ùn trong GIS, kể cả các đoạn rời nhau. Liền nhau dài nhất: chỉ lấy một đoạn ùn liên tục (các đoạn nối nhau, kể cả qua ranh giới ô bản đồ) dài nhất trong GIS — các đoạn rời nhau KHÔNG được cộng lại.">
+          <option value="sum" selected>Tổng các đoạn ùn</option>
+          <option value="longest">Đoạn ùn liền nhau dài nhất</option>
+        </select>
         <label>Tối thiểu (m)</label>
-        <input type="number" id="jhMinLen" value="30" min="1" step="10" style="width:80px" title="Mỗi vòng, hệ thống CỘNG chiều dài mọi đoạn đường đang ùn (từ mức đã chọn trở lên) nằm trong điểm/tuyến/vùng GIS đó — kể cả các đoạn không liền nhau. Đạt từ số mét này trở lên thì vòng đó được tính là 'ùn'.">
+        <input type="number" id="jhMinLen" value="30" min="1" step="10" style="width:80px" title="Mỗi vòng, chiều dài đoạn ùn (từ mức đã chọn trở lên) trong điểm/tuyến/vùng GIS đó được đo theo ô "Cách đo chiều dài" (tổng mọi đoạn, kể cả rời nhau; hoặc chỉ đoạn liền nhau dài nhất). Đạt từ số mét này trở lên thì vòng đó được tính là 'ùn'.">
         <label>Kéo dài tối thiểu</label>
         <select id="jhMinDur" title="Chỉ tính các đợt ùn liên tiếp qua nhiều lần lấy dữ liệu và kéo dài ít nhất bằng này. Đợt = các vòng liên tiếp đều ùn (≥ mức và ≥ số mét ở trên); một vòng không ùn hoặc không có dữ liệu sẽ cắt đợt.">
           <option value="0" selected>Không lọc</option>
@@ -221,6 +226,7 @@
         <button class="btn btn-secondary" onclick="jhExport(this)">📥 Xuất Excel</button>
       </div>
       <div class="jh-status" id="jhStatsStatus"></div>
+      <div class="jh-warn"><b>Số mét tối thiểu</b>: mặc định là <b>tổng</b> chiều dài mọi đoạn ùn nằm trong điểm/tuyến/vùng GIS ở mỗi vòng (kể cả đoạn không liền nhau). Chọn "Đoạn ùn liền nhau dài nhất" để chỉ lấy một đoạn ùn liên tục dài nhất — các đoạn rời nhau không cộng lại; cột "Dài ùn TB/max" cũng theo cách đo này. Các đoạn vẽ trên bản đồ vẫn là mọi đoạn ùn của những vòng được tính là ùn.</div>
       <div class="jh-warn"><b>Thời gian kéo dài</b>: các vòng thu thập liên tiếp (mặc định cách nhau 5 phút) mà đoạn ùn trong GIS đều đạt chỉ tiêu mức + số mét thì nối lại thành một "đợt ùn"; thời gian = từ vòng đầu đến vòng cuối + 1 vòng. Vòng không ùn, vòng không có dữ liệu tươi hoặc quãng bộ thu thập bị tắt sẽ cắt đợt. Khi chọn "Kéo dài tối thiểu", các đợt ngắn hơn bị bỏ khỏi mọi số liệu (tỷ lệ, biểu đồ, đoạn vẽ trên bản đồ).</div>
       <div class="jh-warn">Tỷ lệ ùn = số vòng ùn / <b>số vòng có dữ liệu tươi</b> tại GIS đó (không tính vòng không có dữ liệu). Cột "% có dữ liệu" cho biết độ tin cậy: thấp nghĩa là nhà cung cấp ít khi có dữ liệu trực tiếp ở khu vực này.</div>
       <div style="overflow-x:auto">
@@ -549,6 +555,7 @@ function jhStatQuery(extra) {
     minState: document.getElementById('jhMinState').value,
     minLenM: document.getElementById('jhMinLen').value || '30',
     minDurMin: document.getElementById('jhMinDur').value || '0',
+    lenMode: document.getElementById('jhLenMode').value || 'sum',
   });
   if (extra) Object.entries(extra).forEach(([k, v]) => q.set(k, v));
   return q;
@@ -614,7 +621,7 @@ async function jhRunStats() {
     const sec = ((performance.now() - t0) / 1000).toFixed(1);
     st.textContent = rep && rep.noData
       ? 'Không có dữ liệu thu thập trong khoảng ngày này.'
-      : `${fmtNum(rep.cycles)} vòng thu thập · ${fmtNum(jhRows.length)} điểm/tuyến/vùng · ngưỡng ≥ ${JH_STATE_NAME[rep.minState]}, ≥ ${fmtNum(rep.minLenM)} m` + (rep.minDurMin ? `, kéo dài ≥ ${fmtDur(rep.minDurMin)}` : '') +
+      : `${fmtNum(rep.cycles)} vòng thu thập · ${fmtNum(jhRows.length)} điểm/tuyến/vùng · ngưỡng ≥ ${JH_STATE_NAME[rep.minState]}, ≥ ${fmtNum(rep.minLenM)} m (${rep.lenMode === 'longest' ? 'đoạn liền nhau dài nhất' : 'tổng các đoạn'})` + (rep.minDurMin ? `, kéo dài ≥ ${fmtDur(rep.minDurMin)}` : '') +
         (rep.skippedFeatures ? ` · bỏ qua ${rep.skippedFeatures} đối tượng không có hình dạng hợp lệ` : '') + ` · ${sec}s`;
   } catch (e) {
     st.textContent = ''; toast('Lỗi thống kê: ' + e.message, 'error');

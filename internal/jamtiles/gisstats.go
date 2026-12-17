@@ -154,6 +154,29 @@ func segInsideCircle(ax, ay, bx, by, r float64) float64 {
 	return (t1 - t0) * math.Sqrt(a)
 }
 
+// segInsideLen: metres of the segment a→b (local metres) that lie inside the feature.
+func (f *featGeom) segInsideLen(ax, ay, bx, by float64) float64 {
+	if math.Max(ax, bx) < f.minX || math.Min(ax, bx) > f.maxX || math.Max(ay, by) < f.minY || math.Min(ay, by) > f.maxY {
+		return 0
+	}
+	if f.Kind == string(gis.FeatureKindPoint) {
+		return segInsideCircle(ax, ay, bx, by, f.RadiusM)
+	}
+	l := math.Hypot(bx-ax, by-ay)
+	n := int(math.Ceil(l / densifyStepM))
+	if n < 1 {
+		n = 1
+	}
+	var in float64
+	for k := 0; k < n; k++ {
+		u := (float64(k) + 0.5) / float64(n)
+		if f.insidePoint(ax+u*(bx-ax), ay+u*(by-ay)) {
+			in += l / float64(n)
+		}
+	}
+	return in
+}
+
 // lensInside returns the metres of each jam state of `pieces` (tile t) inside the feature.
 func (f *featGeom) lensInside(t Tile, pieces []GeomPiece) [6]float64 {
 	var out [6]float64
@@ -168,25 +191,7 @@ func (f *featGeom) lensInside(t Tile, pieces []GeomPiece) [6]float64 {
 			pts[i] = [2]float64{x, y}
 		}
 		for i := 0; i+1 < len(pts); i++ {
-			ax, ay, bx, by := pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1]
-			if math.Max(ax, bx) < f.minX || math.Min(ax, bx) > f.maxX || math.Max(ay, by) < f.minY || math.Min(ay, by) > f.maxY {
-				continue
-			}
-			if f.Kind == string(gis.FeatureKindPoint) {
-				out[pc.State] += segInsideCircle(ax-0, ay-0, bx-0, by-0, f.RadiusM)
-				continue
-			}
-			l := math.Hypot(bx-ax, by-ay)
-			n := int(math.Ceil(l / densifyStepM))
-			if n < 1 {
-				n = 1
-			}
-			for k := 0; k < n; k++ {
-				u := (float64(k) + 0.5) / float64(n)
-				if f.insidePoint(ax+u*(bx-ax), ay+u*(by-ay)) {
-					out[pc.State] += l / float64(n)
-				}
-			}
+			out[pc.State] += f.segInsideLen(pts[i][0], pts[i][1], pts[i+1][0], pts[i+1][1])
 		}
 	}
 	return out
@@ -205,6 +210,9 @@ type StatParams struct {
 	// MinDurMin > 0: only "episodes" (runs of consecutive jammed cycles) lasting at least this
 	// many minutes count as jammed; shorter ones are ignored everywhere (rate, slots, days, lines).
 	MinDurMin float64
+	// LenMode: "sum" (default) adds up every jam line inside the feature; "longest" takes only the
+	// longest connected jam stretch inside it (stretches that do not touch are NOT added).
+	LenMode string
 }
 
 // FeatureStat is one feature's result.
@@ -283,6 +291,7 @@ type StatsReport struct {
 	MinState   int           `json:"minState"`
 	MinLenM    float64       `json:"minLenM"`
 	MinDurMin  float64       `json:"minDurMin"`
+	LenMode    string        `json:"lenMode"`
 	Features   []FeatureStat `json:"features"`
 	NoData     bool          `json:"noData,omitempty"`
 	Skipped    int           `json:"skippedFeatures,omitempty"` // no usable shape / too many tiles
@@ -305,6 +314,9 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 	if p.MinState != 2 && p.MinState != 4 && p.MinState != 5 {
 		p.MinState = 4
 	}
+	if p.LenMode != "longest" {
+		p.LenMode = "sum"
+	}
 	if p.MinLenM <= 0 {
 		p.MinLenM = 30
 	}
@@ -313,7 +325,7 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		return nil, fmt.Errorf("gis layer not found: %s", p.LayerID)
 	}
 	rep := &StatsReport{LayerID: p.LayerID, LayerName: layer.Name, From: p.From.Format(time.RFC3339), To: p.To.Format(time.RFC3339),
-		MinState: p.MinState, MinLenM: p.MinLenM, MinDurMin: p.MinDurMin, Features: []FeatureStat{}}
+		MinState: p.MinState, MinLenM: p.MinLenM, MinDurMin: p.MinDurMin, LenMode: p.LenMode, Features: []FeatureStat{}}
 	segs, zoom, err := openSegments(p.From, p.To, p.Zoom)
 	if err != nil {
 		return nil, err
@@ -398,6 +410,13 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 
 	interval := medianInterval(cycles)
 	for fi, f := range feats {
+		var lgJam, lgAll map[int64]float64
+		if p.LenMode == "longest" {
+			var lerr error
+			if lgJam, lgAll, lerr = longestPerCycle(f, segs, fromU, toU, p.MinState); lerr != nil {
+				return nil, lerr
+			}
+		}
 		st := FeatureStat{ID: f.ID, Label: f.Label, Kind: f.Kind, Lat: f.Lat, Lng: f.Lng, Line: f.Line, RadiusM: f.RadiusM,
 			Tiles: len(f.tiles), Cycles: len(cycles)}
 		n := len(cycles)
@@ -421,6 +440,9 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 				atLeast[i] += a.l[s]
 			}
 			nonGreen[i] = a.l[2] + a.l[4] + a.l[5]
+			if lgJam != nil { // longest connected stretch instead of the sum
+				atLeast[i], nonGreen[i] = lgJam[cy.TS], lgAll[cy.TS]
+			}
 			for _, s := range []int{5, 4, 2} {
 				if s >= p.MinState && a.l[s] >= 1 {
 					heaviest[i] = s

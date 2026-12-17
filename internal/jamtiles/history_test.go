@@ -510,3 +510,51 @@ func TestMinLenSumsDisjointJamPiecesInsideOneFeature(t *testing.T) {
 		t.Errorf("min 350 m: jammed=%d, want 0", f.Jammed)
 	}
 }
+
+func TestLongestStretchModeDoesNotAddSeparatePieces(t *testing.T) {
+	setupHistory(t)
+	w := tileUnitsToLonLat(histTile, 0, 2048, 4096)
+	e := tileUnitsToLonLat(Tile{histTile.Z, histTile.X + 1, histTile.Y}, 4096, 2048, 4096) // two tiles wide
+	layer := &gis.Layer{Name: "Hai ô"}
+	if err := gis.CreateLayer(layer); err != nil {
+		t.Fatal(err)
+	}
+	seg := &gis.Feature{LayerID: layer.ID, Label: "Tuyến qua biên ô", Kind: gis.FeatureKindSegment, Line: [][2]float64{w, e}, RadiusM: 25}
+	if err := gis.CreateFeature(seg); err != nil {
+		t.Fatal(err)
+	}
+	right := Tile{histTile.Z, histTile.X + 1, histTile.Y}
+	base := time.Date(2026, 12, 17, 8, 0, 0, 0, vn)
+	at := func(i int) time.Time { return base.Add(time.Duration(i) * 5 * time.Minute) }
+	writeFixture(t, []fixCycle{
+		// 0: two pieces that do not touch (~150 m each, the 2nd is in the other tile)
+		{at: at(0), obs: []fixObs{{histTile, true, map[int][]tLine{4: {{{0, 2048}, {512, 2048}}}}}, {right, true, map[int][]tLine{4: {{{3584, 2048}, {4096, 2048}}}}}}},
+		// 1: one stretch crossing the tile border (~150 m on each side of it)
+		{at: at(1), obs: []fixObs{{histTile, true, map[int][]tLine{4: {{{3584, 2048}, {4096, 2048}}}}}, {right, true, map[int][]tLine{4: {{{0, 2048}, {512, 2048}}}}}}},
+		// 2: a red and a yellow stretch touching each other
+		{at: at(2), obs: []fixObs{{histTile, true, map[int][]tLine{4: {{{3584, 2048}, {4096, 2048}}}}}, {right, true, map[int][]tLine{2: {{{0, 2048}, {512, 2048}}}}}}},
+	})
+	run := func(mode string, state int, minLen float64) FeatureStat {
+		rep, err := computeGisStats(StatParams{LayerID: layer.ID, From: base.Add(-time.Hour), To: base.Add(time.Hour), MinState: state, MinLenM: minLen, LenMode: mode, OnlyFeat: seg.ID})
+		if err != nil || len(rep.Features) != 1 {
+			t.Fatalf("stats: %v", err)
+		}
+		return rep.Features[0]
+	}
+	// sum mode: all three cycles reach 250 m at ≥ red? cycle 2 has only 150 m of red → 2 of 3.
+	if f := run("sum", 4, 250); f.Jammed != 2 {
+		t.Errorf("sum, red, 250 m: jammed=%d want 2 (cycles 0 and 1)", f.Jammed)
+	}
+	// longest mode: cycle 0 is two separate 150 m pieces → below 250; cycle 1 is one 300 m stretch.
+	f := run("longest", 4, 250)
+	if f.Jammed != 1 || math.Abs(f.MaxLenM-300) > 25 {
+		t.Errorf("longest, red, 250 m: jammed=%d maxLen=%.1f, want 1 / ≈300 (only the connected one)", f.Jammed, f.MaxLenM)
+	}
+	if f = run("longest", 4, 100); f.Jammed != 3 || math.Abs(f.MaxLenM-300) > 25 {
+		t.Errorf("longest, red, 100 m: jammed=%d maxLen=%.1f, want 3", f.Jammed, f.MaxLenM)
+	}
+	// ≥ yellow: the red+yellow neighbours of cycle 2 form one ≈300 m stretch.
+	if f = run("longest", 2, 250); f.Jammed != 2 {
+		t.Errorf("longest, yellow+, 250 m: jammed=%d want 2 (cycles 1 and 2)", f.Jammed)
+	}
+}

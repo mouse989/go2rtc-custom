@@ -131,6 +131,7 @@ func statParamsFromRequest(w http.ResponseWriter, r *http.Request, u *auth.User)
 	}
 	p.MinState, _ = strconv.Atoi(q.Get("minState"))
 	p.MinLenM, _ = strconv.ParseFloat(q.Get("minLenM"), 64)
+	p.LenMode = q.Get("lenMode")
 	p.MinDurMin, _ = strconv.ParseFloat(q.Get("minDurMin"), 64)
 	if p.MinDurMin < 0 || p.MinDurMin > 24*60 {
 		p.MinDurMin = 0
@@ -141,7 +142,7 @@ func statParamsFromRequest(w http.ResponseWriter, r *http.Request, u *auth.User)
 }
 
 func cachedStats(p StatParams) (*StatsReport, error) {
-	key := fmt.Sprintf("%s|%d|%d|%d|%.0f|%.0f|%d|%s", p.LayerID, p.From.Unix(), p.To.Unix(), p.MinState, p.MinLenM, p.MinDurMin, p.Zoom, p.OnlyFeat)
+	key := fmt.Sprintf("%s|%d|%d|%d|%.0f|%.0f|%d|%s|%s", p.LayerID, p.From.Unix(), p.To.Unix(), p.MinState, p.MinLenM, p.MinDurMin, p.Zoom, p.OnlyFeat, p.LenMode)
 	statCacheMu.Lock()
 	if e, ok := statCache[key]; ok && time.Since(e.at) < time.Minute {
 		statCacheMu.Unlock()
