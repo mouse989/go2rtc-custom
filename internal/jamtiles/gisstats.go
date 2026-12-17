@@ -544,23 +544,8 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 			st.EpisodeList = eps
 			if len(feats) == 1 {
 				hot := newHotAgg()
-				var herr error
-				for _, t := range f.tiles {
-					var subs []hotSub
-					herr = walkTile(segs, t.X, t.Y, fromU, toU, func(o tileObs) {
-						if !o.Same || subs == nil {
-							subs = f.subSegs(t, o.Pieces, p.MinState)
-							if subs == nil {
-								subs = []hotSub{}
-							}
-						}
-						if keepTS[o.TS] {
-							hot.add(subs, o.TS)
-						}
-					})
-					if herr != nil {
-						return nil, herr
-					}
+				if herr := hotPass(hot, f, segs, fromU, toU, p.MinState, keepTS); herr != nil {
+					return nil, herr
 				}
 				fc, trunc := hot.collection()
 				st.JamLines, st.JamLinesTruncated = &fc, trunc

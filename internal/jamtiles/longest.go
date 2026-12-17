@@ -42,38 +42,55 @@ func (f *featGeom) edges(t Tile, pieces []GeomPiece) []jamEdge {
 	return out
 }
 
-// longestStretch returns the length (metres, inside the feature) of the longest connected
-// stretch among the edges with state ≥ minState.
-func longestStretch(groups [][]jamEdge, minState int) float64 {
-	type node struct{ x, y float64 }
-	var nodes []node
-	var parent []int
-	var find func(i int) int
-	find = func(i int) int {
-		for parent[i] != i {
-			parent[i] = parent[parent[i]]
-			i = parent[i]
-		}
-		return i
+// joiner merges nearby vertices into junction nodes and tracks which are connected.
+type joiner struct {
+	xs, ys []float64
+	parent []int
+	grid   map[[2]int][]int
+}
+
+func newJoiner() *joiner { return &joiner{grid: map[[2]int][]int{}} }
+
+func (j *joiner) find(i int) int {
+	for j.parent[i] != i {
+		j.parent[i] = j.parent[j.parent[i]]
+		i = j.parent[i]
 	}
-	grid := map[[2]int][]int{}
-	nodeAt := func(x, y float64) int {
-		cx, cy := int(math.Floor(x/joinTolM)), int(math.Floor(y/joinTolM))
-		for dx := -1; dx <= 1; dx++ {
-			for dy := -1; dy <= 1; dy++ {
-				for _, id := range grid[[2]int{cx + dx, cy + dy}] {
-					if math.Hypot(nodes[id].x-x, nodes[id].y-y) <= joinTolM {
-						return id
-					}
+	return i
+}
+
+// node returns the junction id for the point (reusing one within joinTolM).
+func (j *joiner) node(x, y float64) int {
+	cx, cy := int(math.Floor(x/joinTolM)), int(math.Floor(y/joinTolM))
+	for dx := -1; dx <= 1; dx++ {
+		for dy := -1; dy <= 1; dy++ {
+			for _, id := range j.grid[[2]int{cx + dx, cy + dy}] {
+				if math.Hypot(j.xs[id]-x, j.ys[id]-y) <= joinTolM {
+					return id
 				}
 			}
 		}
-		id := len(nodes)
-		nodes = append(nodes, node{x, y})
-		parent = append(parent, id)
-		grid[[2]int{cx, cy}] = append(grid[[2]int{cx, cy}], id)
-		return id
 	}
+	id := len(j.xs)
+	j.xs, j.ys = append(j.xs, x), append(j.ys, y)
+	j.parent = append(j.parent, id)
+	j.grid[[2]int{cx, cy}] = append(j.grid[[2]int{cx, cy}], id)
+	return id
+}
+
+// link joins the two points' nodes and returns the node of the first one.
+func (j *joiner) link(ax, ay, bx, by float64) int {
+	a, b := j.node(ax, ay), j.node(bx, by)
+	if ra, rb := j.find(a), j.find(b); ra != rb {
+		j.parent[ra] = rb
+	}
+	return a
+}
+
+// longestStretch returns the length (metres, inside the feature) of the longest connected
+// stretch among the edges with state ≥ minState.
+func longestStretch(groups [][]jamEdge, minState int) float64 {
+	j := newJoiner()
 	type ed struct {
 		a int
 		w float64
@@ -84,17 +101,13 @@ func longestStretch(groups [][]jamEdge, minState int) float64 {
 			if e.state < minState {
 				continue
 			}
-			a, b := nodeAt(e.ax, e.ay), nodeAt(e.bx, e.by)
-			if ra, rb := find(a), find(b); ra != rb {
-				parent[ra] = rb
-			}
-			eds = append(eds, ed{a, e.in})
+			eds = append(eds, ed{j.link(e.ax, e.ay, e.bx, e.by), e.in})
 		}
 	}
 	sum := map[int]float64{}
 	var best float64
 	for _, e := range eds {
-		r := find(e.a)
+		r := j.find(e.a)
 		sum[r] += e.w
 		if sum[r] > best {
 			best = sum[r]

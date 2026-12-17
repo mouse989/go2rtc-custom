@@ -227,6 +227,12 @@ func TestGisStatsCountsOnlyLiveCyclesAndCarriesUnchangedRows(t *testing.T) {
 		if pr["n"] != 3 || pr["n4"] != 2 || pr["n5"] != 1 || pr["n2"] != 0 || pr["s"] != 5 {
 			t.Fatalf("cell props: %v", pr)
 		}
+		if st, _ := pr["st"].(float64); math.Abs(st-200) > 15 { // the whole 200 m line is one connected stretch
+			t.Fatalf("stretch length through the cell = %v, want ≈200 m", pr["st"])
+		}
+		if ln, _ := pr["len"].(float64); ln < 5 || ln > 14 {
+			t.Fatalf("cell length = %v m, want ≈9", pr["len"])
+		}
 		c := ft.Geometry["coordinates"].([][2]float64)
 		totM += math.Hypot((c[1][0]-c[0][0])*metersPerDegLng0*math.Cos(lat*math.Pi/180), (c[1][1]-c[0][1])*metersPerDegLat)
 	}

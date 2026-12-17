@@ -240,6 +240,12 @@
 
     <div class="jh-section">
       <h3>🗺 Bản đồ</h3>
+      <div class="jh-row">
+        <button class="btn btn-secondary btn-sm" id="jhMeasBtn" onclick="jhMeasToggle()" title="Bấm lần lượt các điểm trên bản đồ để đo khoảng cách (Esc để thoát)">📏 Đo khoảng cách</button>
+        <button class="btn btn-secondary btn-sm" id="jhMeasUndo" onclick="jhMeasUndo()" style="display:none">↶ Bỏ điểm cuối</button>
+        <button class="btn btn-secondary btn-sm" id="jhMeasClear" onclick="jhMeasClear()" style="display:none">✕ Xoá phép đo</button>
+        <span class="jh-status" id="jhMeasInfo"></span>
+      </div>
       <div id="jhMap"></div>
       <div class="jh-legend">
         <span><i style="background:#FFC064"></i>Vàng — đông xe</span>
@@ -312,6 +318,50 @@ const dayStartUnix = s => Math.floor(new Date(s + 'T00:00:00+07:00').getTime() /
 
 function cssVar(name, fb) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb; }
 
+// ── Đo khoảng cách thủ công ───────────────────────────────────────────
+const jhMeas = { on: false, pts: [], markers: [] };
+function jhDist(a, b) {            // haversine, mét
+  const R = 6371008.8, rad = Math.PI / 180;
+  const dLat = (b[1] - a[1]) * rad, dLng = (b[0] - a[0]) * rad;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a[1] * rad) * Math.cos(b[1] * rad) * Math.sin(dLng / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function jhMeasToggle() {
+  if (!jhMapReady) return;
+  jhMeas.on = !jhMeas.on;
+  const b = document.getElementById('jhMeasBtn');
+  b.classList.toggle('btn-primary', jhMeas.on); b.classList.toggle('btn-secondary', !jhMeas.on);
+  b.textContent = jhMeas.on ? '📏 Đang đo — bấm lên bản đồ (Esc: thoát)' : '📏 Đo khoảng cách';
+  jhMap.getCanvas().style.cursor = jhMeas.on ? 'crosshair' : '';
+  jhMeasRender();
+}
+function jhMeasAdd(lng, lat) { jhMeas.pts.push([lng, lat]); jhMeasRender(); }
+function jhMeasUndo() { jhMeas.pts.pop(); jhMeasRender(); }
+function jhMeasClear() { jhMeas.pts = []; jhMeasRender(); }
+function jhMeasRender() {
+  const pts = jhMeas.pts;
+  const feats = pts.map(p => ({ type: 'Feature', properties: {}, geometry: { type: 'Point', coordinates: p } }));
+  if (pts.length > 1) feats.push({ type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates: pts } });
+  jhSrc('jh-meas', { type: 'FeatureCollection', features: feats });
+  jhMeas.markers.forEach(m => m.remove()); jhMeas.markers = [];
+  let total = 0, last = 0;
+  pts.forEach((p, i) => {
+    if (i > 0) { last = jhDist(pts[i - 1], p); total += last; }
+    if (i > 0 && jhMapReady) {
+      const el = document.createElement('div');
+      el.style.cssText = 'font:600 11px/1 sans-serif;color:#111;background:#fff;border:2px solid #00bcd4;border-radius:9px;padding:2px 5px;white-space:nowrap;pointer-events:none;box-shadow:0 1px 3px rgba(0,0,0,.3);transform:translateY(-14px)';
+      el.textContent = fmtLen(total);
+      jhMeas.markers.push(new vietmapgl.Marker({ element: el }).setLngLat(p).addTo(jhMap));
+    }
+  });
+  document.getElementById('jhMeasUndo').style.display = pts.length ? '' : 'none';
+  document.getElementById('jhMeasClear').style.display = pts.length ? '' : 'none';
+  document.getElementById('jhMeasInfo').textContent = pts.length > 1
+    ? `Tổng: ${fmtLen(total)} · đoạn cuối: ${fmtLen(last)} · ${pts.length} điểm`
+    : (jhMeas.on ? 'Bấm các điểm trên bản đồ để đo (≥ 2 điểm).' : '');
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && jhMeas.on) jhMeasToggle(); });
+
 // ── Chế độ ───────────────────────────────────────────────────────────
 function jhSetMode(m) {
   document.getElementById('jhTabReplay').classList.toggle('active', m === 'replay');
@@ -361,18 +411,25 @@ async function jhInitMap() {
       paint: { 'line-color': ['match', ['get', 's'], 2, JH_COLORS[2], 4, JH_COLORS[4], 5, JH_COLORS[5], '#888'],
         'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2, 15, 5, 18, 9], 'line-opacity': .95 } });
     jhMap.on('click', 'jh-hot-line', e => {
+      if (jhMeas.on) return;            // đang đo khoảng cách → không mở popup
       const f = e.features && e.features[0]; if (!f) return;
       const p = f.properties;
       new vietmapgl.Popup({ closeButton: true, maxWidth: '240px' }).setLngLat(e.lngLat).setHTML(
         `<div style="font-size:12px;line-height:1.5;color:#111"><b>${fmtNum(p.n)} vòng bị ùn</b><br>` +
         `vàng ${fmtNum(p.n2)} · đỏ ${fmtNum(p.n4)} · đỏ sẫm ${fmtNum(p.n5)}<br>` +
-        `Nặng nhất: ${escHtml(JH_STATE_NAME[p.s] || '—')}<br>Gần nhất: ${p.last ? fmtDT(+p.last) : '—'}</div>`).addTo(jhMap);
+        `Nặng nhất: ${escHtml(JH_STATE_NAME[p.s] || '—')}<br>Gần nhất: ${p.last ? fmtDT(+p.last) : '—'}` +
+        (+p.st ? `<br><b>Đoạn ùn liền nhau dài nhất đi qua đây: ${fmtLen(+p.st)}</b>${+p.stTs ? ' (lúc ' + fmtDT(+p.stTs) + ')' : ''}` : '') +
+        `<br><span style="color:#555">Mẩu đoạn này: ~${fmtNum(+p.len)} m</span></div>`).addTo(jhMap);
     });
     jhMap.on('mouseenter', 'jh-hot-line', () => { jhMap.getCanvas().style.cursor = 'pointer'; });
     jhMap.on('mouseleave', 'jh-hot-line', () => { jhMap.getCanvas().style.cursor = ''; });
     jhMap.addLayer({ id: 'jh-sel-fill', type: 'fill', source: 'jh-sel', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#ff00aa', 'fill-opacity': .12 } });
     jhMap.addLayer({ id: 'jh-sel-line', type: 'line', source: 'jh-sel', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#ff00aa', 'line-width': 3 } });
     jhMap.addLayer({ id: 'jh-sel-pt', type: 'circle', source: 'jh-sel', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#ff00aa', 'circle-radius': 7, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
+    jhMap.addSource('jh-meas', { type: 'geojson', data: empty });
+    jhMap.addLayer({ id: 'jh-meas-line', type: 'line', source: 'jh-meas', filter: ['==', ['geometry-type'], 'LineString'], paint: { 'line-color': '#00bcd4', 'line-width': 3, 'line-dasharray': [2, 1.5] } });
+    jhMap.addLayer({ id: 'jh-meas-pt', type: 'circle', source: 'jh-meas', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#fff', 'circle-radius': 5, 'circle-stroke-color': '#00bcd4', 'circle-stroke-width': 2.5 } });
+    jhMap.on('click', e => { if (jhMeas.on) jhMeasAdd(e.lngLat.lng, e.lngLat.lat); });
     jhMapReady = true;
   } catch (e) {
     document.getElementById('jhMap').textContent = 'Không khởi tạo được bản đồ: ' + e.message;
@@ -570,6 +627,7 @@ function jhRenderHead() {
     `<th onclick="jhSort('${k}')">${t}${jhSortKey === k ? (jhSortDir > 0 ? ' ▲' : ' ▼') : ''}</th>`).join('');
 }
 function jhSort(k) { if (jhSortKey === k) jhSortDir = -jhSortDir; else { jhSortKey = k; jhSortDir = (k === 'label' || k === 'kind') ? 1 : -1; } jhRenderTable(); }
+function fmtLen(m) { return m >= 1000 ? `${fmtNum(m / 1000, 2)} km (${fmtNum(m)} m)` : `${fmtNum(m)} m`; }
 function fmtDur(min) {
   if (!min) return '—';
   const m = Math.round(min), h = Math.floor(m / 60), r = m % 60;

@@ -21,9 +21,12 @@ const (
 type hotKey struct{ tx, ty, cx, cy int }
 
 type hotSub struct {
-	key   hotKey
-	state int
-	a, b  [2]float64 // lng,lat
+	key    hotKey
+	state  int
+	a, b   [2]float64 // lng,lat
+	ax, ay float64    // local metres (for joining into stretches)
+	bx, by float64
+	lenM   float64
 }
 
 type hotCell struct {
@@ -34,6 +37,11 @@ type hotCell struct {
 	n5     int
 	worst  int
 	lastTS int64
+	lenM   float64 // length of this short sub-segment
+	// stretchM: the longest connected jam stretch (all sub-segments inside the feature that touch,
+	// in ONE cycle) that this sub-segment was part of, and when that happened.
+	stretchM  float64
+	stretchTS int64
 }
 
 type hotAgg struct {
@@ -71,7 +79,10 @@ func (f *featGeom) subSegs(t Tile, pieces []GeomPiece, minState int) []hotSub {
 				if cur, ok := best[key]; ok && cur.state >= pc.State {
 					continue
 				}
-				best[key] = hotSub{key: key, state: pc.State, a: tileUnitsToLonLat(t, ax, ay, 4096), b: tileUnitsToLonLat(t, bx, by, 4096)}
+				sa, sb := tileUnitsToLonLat(t, ax, ay, 4096), tileUnitsToLonLat(t, bx, by, 4096)
+				lax, lay := f.local(sa[0], sa[1])
+				lbx, lby := f.local(sb[0], sb[1])
+				best[key] = hotSub{key: key, state: pc.State, a: sa, b: sb, ax: lax, ay: lay, bx: lbx, by: lby, lenM: math.Hypot(lbx-lax, lby-lay)}
 			}
 		}
 	}
@@ -90,11 +101,38 @@ func (f *featGeom) insideAny(x, y float64) bool {
 	return f.insidePoint(x, y)
 }
 
+// addStretches: for one cycle, joins the sub-segments of ALL tiles into connected stretches and
+// records, per cell, the longest stretch it belonged to in any cycle.
+func (h *hotAgg) addStretches(groups [][]hotSub, ts int64) {
+	j := newJoiner()
+	type it struct {
+		s    *hotSub
+		node int
+	}
+	var items []it
+	for _, g := range groups {
+		for i := range g {
+			items = append(items, it{&g[i], j.link(g[i].ax, g[i].ay, g[i].bx, g[i].by)})
+		}
+	}
+	sum := map[int]float64{}
+	for _, x := range items {
+		sum[j.find(x.node)] += x.s.lenM
+	}
+	for _, x := range items {
+		if c := h.cells[x.s.key]; c != nil {
+			if l := sum[j.find(x.node)]; l > c.stretchM {
+				c.stretchM, c.stretchTS = l, ts
+			}
+		}
+	}
+}
+
 func (h *hotAgg) add(subs []hotSub, ts int64) {
 	for _, s := range subs {
 		c := h.cells[s.key]
 		if c == nil {
-			c = &hotCell{a: s.a, b: s.b}
+			c = &hotCell{a: s.a, b: s.b, lenM: s.lenM}
 			h.cells[s.key] = c
 		}
 		c.n++
@@ -129,8 +167,43 @@ func (h *hotAgg) collection() (geoCollection, bool) {
 	fc := newFC()
 	for _, c := range cells {
 		fc.Features = append(fc.Features, geoFeature{Type: "Feature",
-			Geometry:   map[string]any{"type": "LineString", "coordinates": [][2]float64{c.a, c.b}},
-			Properties: map[string]any{"n": c.n, "n2": c.n2, "n4": c.n4, "n5": c.n5, "s": c.worst, "last": c.lastTS}})
+			Geometry: map[string]any{"type": "LineString", "coordinates": [][2]float64{c.a, c.b}},
+			Properties: map[string]any{"n": c.n, "n2": c.n2, "n4": c.n4, "n5": c.n5, "s": c.worst, "last": c.lastTS,
+				"len": math.Round(c.lenM*10) / 10, "st": math.Round(c.stretchM), "stTs": c.stretchTS}})
 	}
 	return fc, truncated
+}
+
+// hotPass walks the feature's tiles (in one-day chunks) and fills hot with the sub-segments of the
+// cycles in keep, plus the per-cycle connected-stretch lengths.
+func hotPass(hot *hotAgg, f *featGeom, segs []*hseg, fromU, toU int64, minState int, keep map[int64]bool) error {
+	for cs := fromU; cs <= toU; cs += lgChunk {
+		ce := cs + lgChunk - 1
+		if ce > toU {
+			ce = toU
+		}
+		byTS := map[int64][][]hotSub{}
+		for _, t := range f.tiles {
+			var subs []hotSub
+			have := false
+			if err := walkTile(segs, t.X, t.Y, cs, ce, func(o tileObs) {
+				if !o.Same || !have {
+					subs, have = f.subSegs(t, o.Pieces, minState), true
+					if subs == nil {
+						subs = []hotSub{}
+					}
+				}
+				if keep[o.TS] {
+					byTS[o.TS] = append(byTS[o.TS], subs)
+					hot.add(subs, o.TS)
+				}
+			}); err != nil {
+				return err
+			}
+		}
+		for ts, groups := range byTS {
+			hot.addStretches(groups, ts)
+		}
+	}
+	return nil
 }
