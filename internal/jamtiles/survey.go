@@ -53,6 +53,12 @@ type Summary struct {
 	Classes     []int              `json:"classesSeen"`
 	Oneways     []int              `json:"onewaysSeen"`
 	MaxTileAge  int                `json:"maxTileAgeSec"`
+	// Freshness (X-Tile-Age): a tile whose content is hours/days old carries NO live
+	// data — its green is "unknown", not "free-flowing", and any jam in it is frozen.
+	Fresh   TileClass `json:"fresh"` // age 1..freshMaxAgeSec
+	Stale   TileClass `json:"stale"` // age > staleMinAgeSec
+	NoAge   TileClass `json:"noAge"` // non-empty tile without an age header
+	AgeP50F int       `json:"freshAgeP50Sec"`
 	// Projection: what a 5-minute (288/day) non-green-only history would cost,
 	// assuming the NonGreen bytes per tile measured here (plus ~16 B/tile of row overhead).
 	Projection *Projection `json:"projection,omitempty"`
@@ -60,11 +66,31 @@ type Summary struct {
 	Compare []ZoomCompare `json:"compare,omitempty"`
 }
 
+// TileClass counts the non-empty tiles of one freshness class.
+type TileClass struct {
+	Tiles      int                `json:"tiles"`
+	WithJam    int                `json:"withJam"` // tiles holding any state 2/4/5 line
+	LenKm      map[string]float64 `json:"lenKm"`
+	NonGreenGz int64              `json:"nonGreenGzBytes"`
+}
+
+const (
+	freshMaxAgeSec = 600  // content at most 10 minutes old = live
+	staleMinAgeSec = 1800 // older than 30 minutes = not live
+)
+
 type Projection struct {
 	RequestsPerDay5Min int64   `json:"requestsPerDay5min"`
 	GBPerDay5Min       float64 `json:"gbPerDay5min"`
 	GB90Days           float64 `json:"gb90days"`
 	CycleSecondsNow    float64 `json:"cycleSecondsNow"` // wall time of THIS run for one full pass
+	// Adaptive polling: fresh tiles every 5 min, everything else (empty / stale)
+	// every 12th cycle (hourly) just to notice when it turns live.
+	AdaptiveReqPerCycle int     `json:"adaptiveRequestsPerCycle"`
+	AdaptiveReqPerDay   int64   `json:"adaptiveRequestsPerDay"`
+	AdaptiveCycleSec    float64 `json:"adaptiveCycleSeconds"`
+	// Storage counts ONLY fresh tiles' non-green lines (stale ones are discarded).
+	FreshGBPerDay5Min float64 `json:"freshGbPerDay5min"`
 }
 
 // ZoomCompare: mean over the sampled footprints of the road length each zoom
@@ -186,12 +212,14 @@ type accumulator struct {
 	oneways  map[int]bool
 	csvRows  [][]string
 	badCodes int32
+	freshAge []int
 }
 
 func newAcc(j *Job) *accumulator {
 	j.mu.Lock()
 	j.Summary.StatusCount = map[string]int{}
 	j.Summary.LenKm = map[string]float64{}
+	j.Summary.Fresh.LenKm, j.Summary.Stale.LenKm, j.Summary.NoAge.LenKm = map[string]float64{}, map[string]float64{}, map[string]float64{}
 	j.mu.Unlock()
 	return &accumulator{mu: &j.mu, sum: &j.Summary, classes: map[int]bool{}, oneways: map[int]bool{}}
 }
@@ -232,6 +260,30 @@ func (a *accumulator) add(m Measure) {
 		if m.TileAgeSec > s.MaxTileAge {
 			s.MaxTileAge = m.TileAgeSec
 		}
+		if m.Features > 0 {
+			var c *TileClass
+			switch {
+			case m.TileAgeSec <= 0:
+				c = &s.NoAge
+			case m.TileAgeSec <= freshMaxAgeSec:
+				c = &s.Fresh
+				a.freshAge = append(a.freshAge, m.TileAgeSec)
+			case m.TileAgeSec >= staleMinAgeSec:
+				c = &s.Stale
+			}
+			if c != nil {
+				c.Tiles++
+				if m.NonGreenGz > 0 {
+					c.WithJam++
+				}
+				c.NonGreenGz += int64(m.NonGreenGz)
+				for st, l := range m.LenM {
+					if l > 0 {
+						c.LenKm[strconv.Itoa(st)] += l / 1000
+					}
+				}
+			}
+		}
 	}
 	a.csvRows = append(a.csvRows, []string{
 		fmt.Sprintf("%d/%d/%d", m.Tile.Z, m.Tile.X, m.Tile.Y), strconv.Itoa(m.Status), strconv.Itoa(m.WireBytes), strconv.Itoa(m.DecodedBytes),
@@ -248,6 +300,8 @@ func (a *accumulator) finish(elapsed time.Duration) {
 	sort.Ints(a.ngs)
 	s.WireP50, s.WireP95 = pct(a.wires, .5), pct(a.wires, .95)
 	s.NGP50, s.NGP95 = pct(a.ngs, .5), pct(a.ngs, .95)
+	sort.Ints(a.freshAge)
+	s.AgeP50F = pct(a.freshAge, .5)
 	for c := range a.classes {
 		s.Classes = append(s.Classes, c)
 	}
@@ -411,6 +465,14 @@ func runFull(ctx context.Context, j *Job, tiles []Tile) {
 			CycleSecondsNow:    s.ElapsedSec,
 		}
 		s.Projection.GB90Days = s.Projection.GBPerDay5Min * 90
+		p := s.Projection
+		notFresh := s.Tiles - s.Fresh.Tiles
+		p.AdaptiveReqPerCycle = s.Fresh.Tiles + (notFresh+11)/12
+		p.AdaptiveReqPerDay = int64(s.Fresh.Tiles)*288 + int64(notFresh)*24
+		if s.Fetched > 0 {
+			p.AdaptiveCycleSec = s.ElapsedSec * float64(p.AdaptiveReqPerCycle) / float64(s.Fetched)
+		}
+		p.FreshGBPerDay5Min = float64(s.Fresh.NonGreenGz+int64(s.Fresh.Tiles)*16) * 288 / 1e9
 	})
 }
 

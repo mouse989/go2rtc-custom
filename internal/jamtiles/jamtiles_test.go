@@ -259,6 +259,9 @@ func TestSurveyFullMeasuresEveryTileAndProjects(t *testing.T) {
 		}
 		w.Header().Set("Content-Encoding", "gzip")
 		w.Header().Set("X-Tile-Age", "75")
+		if strings.HasPrefix(r.URL.Path, "/14/13049/") { // a column of stale tiles: 73 days old
+			w.Header().Set("X-Tile-Age", "6353095")
+		}
 		_, _ = w.Write(tileBody)
 	})
 	wardsProvider = squareWards(14, 13047, 13049, 7698, 7700) // 3x3 = 9 tiles
@@ -270,11 +273,17 @@ func TestSurveyFullMeasuresEveryTileAndProjects(t *testing.T) {
 		t.Fatalf("job = %+v", v)
 	}
 	s := v.Summary
-	if s.StatusCount["200"] != 9 || s.EmptyTiles != 0 || s.MaxTileAge != 75 || len(s.Classes) != 1 || s.Classes[0] != 3 {
+	if s.StatusCount["200"] != 9 || s.EmptyTiles != 0 || s.MaxTileAge != 6353095 || len(s.Classes) != 1 || s.Classes[0] != 3 {
 		t.Errorf("summary: %+v", s)
 	}
 	if s.LenKm["4"] <= 0 || s.LenKm["1"] <= s.LenKm["4"] || s.NonGreenGz == 0 {
 		t.Errorf("lengths/size: %+v", s)
+	}
+	if s.Fresh.Tiles != 6 || s.Stale.Tiles != 3 || s.Fresh.WithJam != 6 || s.Stale.WithJam != 3 || s.Fresh.LenKm["4"] <= 0 || s.NoAge.Tiles != 0 {
+		t.Errorf("freshness classes wrong: fresh=%+v stale=%+v", s.Fresh, s.Stale)
+	}
+	if p := s.Projection; p == nil || p.AdaptiveReqPerCycle != 6+1 || p.AdaptiveReqPerDay != 6*288+3*24 || p.FreshGBPerDay5Min >= p.GBPerDay5Min {
+		t.Errorf("adaptive projection: %+v", p)
 	}
 	if s.Projection == nil || s.Projection.RequestsPerDay5Min != 9*288 || s.Projection.GBPerDay5Min <= 0 {
 		t.Errorf("projection: %+v", s.Projection)
