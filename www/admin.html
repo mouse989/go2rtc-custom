@@ -333,6 +333,7 @@ tr:hover td { background:var(--surface2); }
                 <button type="button" class="btn btn-secondary btn-sm" onclick="jtCover()">📐 Đếm tile cần quét</button>
                 <label style="font-size:.76rem">Zoom <select id="jtZoom" style="font-size:.78rem"><option>14</option><option>15</option><option selected>16</option><option>17</option></select></label>
                 <label style="font-size:.76rem">Mẫu <input type="number" id="jtSample" value="100" min="10" max="400" style="width:62px;font-size:.78rem"></label>
+                <label style="font-size:.76rem" title="Bỏ qua các tile trống khi lấy mẫu (tải thêm tile ứng viên nhưng mẫu đều là nơi có đường)"><input type="checkbox" id="jtNonEmpty" checked> chỉ mẫu có đường</label>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="jtStart('compare')">🔬 So sánh chi tiết các zoom</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="jtStart('full')">🌆 Quét toàn thành phố</button>
                 <button type="button" class="btn btn-danger btn-sm" id="jtStopBtn" style="display:none" onclick="jtAbort()">⏹ Dừng</button>
@@ -3594,6 +3595,7 @@ async function jtStart(mode) {
   const zoom = document.getElementById('jtZoom').value;
   const sample = document.getElementById('jtSample').value;
   let qs = `mode=${mode}&zoom=${zoom}&sample=${encodeURIComponent(sample)}`;
+  if (mode === 'compare' && document.getElementById('jtNonEmpty').checked) qs += '&nonempty=1';
   if (mode === 'full') {
     let n = '?';
     try { n = jtNum((await apiFetch('/api/jamtiles/cover?zooms=' + zoom)).rows[0].tiles); } catch (e) { toast('Không đếm được tile: ' + e.message, 'error'); return; }
@@ -3636,8 +3638,13 @@ function jtRenderSummary(v) {
     }
   }
   if ((s.compare || []).length) {
-    h += '<div style="margin-top:.2rem">🔬 Độ chi tiết đường trên cùng một diện tích (trung bình mỗi ô mẫu):</div>' + s.compare.map(c =>
-      `<div>Zoom <b>${c.zoom}</b>: ${jtNum(c.meanTotalM)} m đường (${jtNum(c.pctOfDeepestTotal, 0)}% so với zoom sâu nhất) · đoạn vàng/đỏ ${jtNum(c.meanNonGreenM)} m · ≈ ${jtNum(c.meanWireBytesPerFootprint)} B/ô</div>`).join('');
+    h += `<div style="margin-top:.2rem">🔬 Độ chi tiết đường trên cùng một diện tích (trung bình mỗi ô mẫu${s.skippedEmptySamples ? `, đã bỏ ${jtNum(s.skippedEmptySamples)} tile trống` : ''}):</div>` + s.compare.map(c =>
+      `<div>Zoom <b>${c.zoom}</b>: ${jtNum(c.meanTotalM)} m đường (${jtNum(c.pctOfDeepestTotal, 0)}% so với zoom sâu nhất) · đoạn vàng/đỏ ${jtNum(c.meanNonGreenM, 1)} m · ` +
+      `tươi ${jtNum(c.freshFootprints)} / cũ ${jtNum(c.staleFootprints)} ô${c.freshFootprints ? ` (đoạn ùn TB ở ô tươi: ${jtNum(c.meanNonGreenFreshM, 1)} m)` : ''} · ≈ ${jtNum(c.meanWireBytesPerFootprint)} B/ô</div>`).join('');
+    if (s.allFresh) {
+      h += `<div style="margin-top:.2rem">⚖ Chỉ các ô tươi ở <b>mọi</b> zoom (so sánh công bằng): ${jtNum(s.allFresh.footprints)} ô — đoạn ùn TB theo zoom: ` +
+        Object.entries(s.allFresh.meanNonGreenM || {}).map(([z, m]) => `z${z} ${jtNum(m, 1)} m`).join(' · ') + '</div>';
+    }
   }
   return h;
 }

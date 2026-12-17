@@ -265,7 +265,7 @@ func TestSurveyFullMeasuresEveryTileAndProjects(t *testing.T) {
 		_, _ = w.Write(tileBody)
 	})
 	wardsProvider = squareWards(14, 13047, 13049, 7698, 7700) // 3x3 = 9 tiles
-	if _, err := startSurvey("full", 14, 4, 0); err != nil {
+	if _, err := startSurvey("full", 14, 4, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	v := waitJob(t)
@@ -312,7 +312,7 @@ func mustRead(t *testing.T, p string) string {
 func TestSurveyAbortsOnRepeated403AndRedactsKey(t *testing.T) {
 	setupSurvey(t, func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusForbidden) })
 	wardsProvider = squareWards(14, 13040, 13059, 7690, 7709) // 400 tiles
-	if _, err := startSurvey("full", 14, 4, 0); err != nil {
+	if _, err := startSurvey("full", 14, 4, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	v := waitJob(t)
@@ -343,7 +343,7 @@ func TestSurveyCompareReportsDetailPerZoom(t *testing.T) {
 		_, _ = w.Write(mk(n))
 	})
 	wardsProvider = squareWards(15, 26096, 26099, 15398, 15401)
-	if _, err := startSurvey("compare", 15, 4, 5); err != nil {
+	if _, err := startSurvey("compare", 15, 4, 5, false); err != nil {
 		t.Fatal(err)
 	}
 	v := waitJob(t)
@@ -397,4 +397,47 @@ func TestHandlersAreAdminOnlyAndFullNeedsConfirm(t *testing.T) {
 		t.Errorf("cover: %d %s", w.Code, w.Body.String())
 	}
 	_ = context.Background()
+}
+
+func TestCompareNonEmptySamplingAndFreshness(t *testing.T) {
+	full := gz(encodeTile(map[int][]tLine{1: {{{0, 100}, {4096, 100}}}, 4: {{{10, 10}, {900, 10}}}}))
+	empty := gz(encodeTile(nil))
+	setupSurvey(t, func(w http.ResponseWriter, r *http.Request) {
+		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/"), "/")
+		z, x := parts[0], parts[1]
+		w.Header().Set("Content-Encoding", "gzip")
+		if z == "15" && x[len(x)-1]%2 == 1 { // half of the zoom-15 tiles have no roads
+			_, _ = w.Write(empty)
+			return
+		}
+		age := "60"
+		if z == "13" { // the zoom-13 ancestors are stale (73 days)
+			age = "6353095"
+		}
+		w.Header().Set("X-Tile-Age", age)
+		_, _ = w.Write(full)
+	})
+	wardsProvider = squareWards(15, 26096, 26103, 15398, 15405) // 64 candidate tiles
+	if _, err := startSurvey("compare", 15, 4, 6, true); err != nil {
+		t.Fatal(err)
+	}
+	v := waitJob(t)
+	if v.State != "done" || v.Done != 6 || v.Summary.SkippedEmpty == 0 {
+		t.Fatalf("job: state=%s done=%d skipped=%d err=%s", v.State, v.Done, v.Summary.SkippedEmpty, v.Err)
+	}
+	rows := strings.Split(strings.TrimSpace(mustRead(t, filepath.Join(v.Dir, "compare.csv"))), "\n")
+	if len(rows) != 7 || !strings.Contains(rows[0], "z13_age_s") || !strings.Contains(rows[0], "z16_age_s") {
+		t.Fatalf("compare.csv: %v", rows)
+	}
+	byZoom := map[int]ZoomCompare{}
+	for _, c := range v.Summary.Compare {
+		byZoom[c.Zoom] = c
+	}
+	if byZoom[13].StaleFootprints != 6 || byZoom[13].FreshFootprints != 0 || byZoom[15].FreshFootprints != 6 || byZoom[16].FreshFootprints != 6 {
+		t.Errorf("freshness per zoom wrong: %+v", byZoom)
+	}
+	// The stale zoom-13 ancestor means no footprint is fresh at EVERY zoom.
+	if v.Summary.AllFresh == nil || v.Summary.AllFresh.Footprints != 0 {
+		t.Errorf("AllFresh = %+v, want 0 footprints", v.Summary.AllFresh)
+	}
 }

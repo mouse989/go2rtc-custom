@@ -63,7 +63,9 @@ type Summary struct {
 	// assuming the NonGreen bytes per tile measured here (plus ~16 B/tile of row overhead).
 	Projection *Projection `json:"projection,omitempty"`
 	// Compare mode only.
-	Compare []ZoomCompare `json:"compare,omitempty"`
+	Compare      []ZoomCompare `json:"compare,omitempty"`
+	AllFresh     *AllFresh     `json:"allFresh,omitempty"`
+	SkippedEmpty int           `json:"skippedEmptySamples,omitempty"`
 }
 
 // TileClass counts the non-empty tiles of one freshness class.
@@ -101,6 +103,17 @@ type ZoomCompare struct {
 	MeanJamM    float64 `json:"meanNonGreenM"`
 	MeanWire    float64 `json:"meanWireBytesPerFootprint"`
 	PctOfDeepst float64 `json:"pctOfDeepestTotal"`
+	// Freshness of the zoom's tile(s) over the sampled footprints (age header):
+	FreshFootprints int     `json:"freshFootprints"`
+	StaleFootprints int     `json:"staleFootprints"`
+	MeanJamFreshM   float64 `json:"meanNonGreenFreshM"` // mean non-green length, only footprints fresh at this zoom
+}
+
+// AllFresh: footprints whose tiles are fresh at EVERY compared zoom — the only
+// fair place to compare the zooms' jam states with each other.
+type AllFresh struct {
+	Footprints    int                `json:"footprints"`
+	MeanNonGreenM map[string]float64 `json:"meanNonGreenM"` // by zoom
 }
 
 // JobView is the JSON shape of a survey job.
@@ -341,7 +354,7 @@ func runWorkers(ctx context.Context, n, conc int, do func(i int)) {
 	wg.Wait()
 }
 
-func startSurvey(mode string, zoom, conc, sample int) (*JobView, error) {
+func startSurvey(mode string, zoom, conc, sample int, onlyNonEmpty bool) (*JobView, error) {
 	jobMu.Lock()
 	defer jobMu.Unlock()
 	if current != nil {
@@ -400,7 +413,7 @@ func startSurvey(mode string, zoom, conc, sample int) (*JobView, error) {
 		}
 		rand.Shuffle(len(tiles), func(a, b int) { tiles[a], tiles[b] = tiles[b], tiles[a] })
 		j.Total, j.Summary.Tiles = sample, sample
-		go runCompare(ctx, j, tiles[:sample])
+		go runCompare(ctx, j, tiles, sample, onlyNonEmpty)
 	default:
 		cancel()
 		return nil, fmt.Errorf("mode không hợp lệ")
@@ -476,12 +489,11 @@ func runFull(ctx context.Context, j *Job, tiles []Tile) {
 	})
 }
 
-func runCompare(ctx context.Context, j *Job, samples []Tile) {
+func runCompare(ctx context.Context, j *Job, candidates []Tile, want int, onlyNonEmpty bool) {
 	started := time.Now()
 	acc := newAcc(j)
-	type key = Tile
 	var cacheMu sync.Mutex
-	cache := map[key]fetched{}
+	cache := map[Tile]fetched{}
 	get := func(t Tile) fetched {
 		cacheMu.Lock()
 		f, ok := cache[t]
@@ -497,45 +509,99 @@ func runCompare(ctx context.Context, j *Job, samples []Tile) {
 		return f
 	}
 	zooms := []int{j.Zoom - 2, j.Zoom - 1, j.Zoom, j.Zoom + 1}
+	isFresh := func(age int) bool { return age > 0 && age <= freshMaxAgeSec }
 	var cmpMu sync.Mutex
-	total := map[int]float64{}
-	jam := map[int]float64{}
-	wire := map[int]float64{}
+	type zacc struct {
+		total, jam, wire, jamFresh float64
+		fresh, stale               int
+	}
+	za := map[int]*zacc{}
+	for _, z := range zooms {
+		za[z] = &zacc{}
+	}
 	var rows [][]string
-	runWorkers(ctx, len(samples), j.Concurrency, func(i int) {
-		t := samples[i]
-		per := map[int][3]float64{} // zoom → total, jam, wire
+	var allFresh int
+	allFreshJam := map[int]float64{}
+	var skippedEmpty int32
+	var accepted int32
+	maxTries := len(candidates)
+	if onlyNonEmpty && maxTries > 8*want {
+		maxTries = 8 * want
+	}
+	if !onlyNonEmpty {
+		maxTries = want
+	}
+	runWorkers(ctx, maxTries, j.Concurrency, func(i int) {
+		if int(atomic.LoadInt32(&accepted)) >= want {
+			return
+		}
+		t := candidates[i]
 		self := get(t)
+		if onlyNonEmpty {
+			if m := measureBody(t, self); m.Features == 0 {
+				atomic.AddInt32(&skippedEmpty, 1)
+				return
+			}
+		}
+		if int(atomic.AddInt32(&accepted, 1)) > want {
+			return
+		}
 		acc.add(measureBody(t, self)) // the target-zoom tile itself feeds the usual stats
+		type zv struct {
+			total, jam, wire float64
+			age              int
+		}
+		per := map[int]zv{}
 		for _, z := range zooms {
-			var tl, jl, w float64
+			var v zv
 			switch {
 			case z < j.Zoom:
 				anc := t.Ancestor(j.Zoom - z)
 				f := get(anc)
-				tl, jl = footprintLenM(anc, t, f)
-				w = float64(f.WireBytes) / float64(int(1)<<uint(2*(j.Zoom-z))) // an ancestor's bytes shared by 4^k footprints
+				v.total, v.jam = footprintLenM(anc, t, f)
+				v.wire = float64(f.WireBytes) / float64(int(1)<<uint(2*(j.Zoom-z))) // an ancestor's bytes shared by 4^k footprints
+				v.age = f.TileAgeSec
 			case z == j.Zoom:
-				tl, jl = footprintLenM(t, t, self)
-				w = float64(self.WireBytes)
+				v.total, v.jam = footprintLenM(t, t, self)
+				v.wire, v.age = float64(self.WireBytes), self.TileAgeSec
 			default:
 				for _, c := range t.Children() {
 					f := get(c)
 					a, b := footprintLenM(c, c, f)
-					tl, jl, w = tl+a, jl+b, w+float64(f.WireBytes)
+					v.total, v.jam, v.wire = v.total+a, v.jam+b, v.wire+float64(f.WireBytes)
+					if f.TileAgeSec > v.age || f.TileAgeSec <= 0 && v.age == 0 {
+						v.age = f.TileAgeSec
+					}
 				}
 			}
-			per[z] = [3]float64{tl, jl, w}
+			per[z] = v
 		}
 		cmpMu.Lock()
-		for z, v := range per {
-			total[z] += v[0]
-			jam[z] += v[1]
-			wire[z] += v[2]
+		everyFresh := true
+		for _, z := range zooms {
+			v, a := per[z], za[z]
+			a.total += v.total
+			a.jam += v.jam
+			a.wire += v.wire
+			if isFresh(v.age) {
+				a.fresh++
+				a.jamFresh += v.jam
+			} else {
+				everyFresh = false
+				if v.age >= staleMinAgeSec {
+					a.stale++
+				}
+			}
+		}
+		if everyFresh {
+			allFresh++
+			for _, z := range zooms {
+				allFreshJam[z] += per[z].jam
+			}
 		}
 		row := []string{fmt.Sprintf("%d/%d/%d", t.Z, t.X, t.Y)}
 		for _, z := range zooms {
-			row = append(row, fmt.Sprintf("%.0f", per[z][0]), fmt.Sprintf("%.0f", per[z][1]))
+			row = append(row, fmt.Sprintf("%.0f", per[z].total), fmt.Sprintf("%.0f", per[z].jam), strconv.Itoa(per[z].age))
 		}
 		rows = append(rows, row)
 		cmpMu.Unlock()
@@ -545,23 +611,34 @@ func runCompare(ctx context.Context, j *Job, samples []Tile) {
 	})
 	hdr := []string{"tile"}
 	for _, z := range zooms {
-		hdr = append(hdr, fmt.Sprintf("z%d_total_m", z), fmt.Sprintf("z%d_nongreen_m", z))
+		hdr = append(hdr, fmt.Sprintf("z%d_total_m", z), fmt.Sprintf("z%d_nongreen_m", z), fmt.Sprintf("z%d_age_s", z))
 	}
 	writeCSV(filepath.Join(j.Dir, "compare.csv"), hdr, rows)
 	sort.Slice(acc.csvRows, func(a, b int) bool { return acc.csvRows[a][0] < acc.csvRows[b][0] })
 	writeCSV(filepath.Join(j.Dir, "tiles.csv"), csvHeader, acc.csvRows)
 	n := float64(len(rows))
 	j.finish(acc, started, func(s *Summary) {
+		s.SkippedEmpty = int(skippedEmpty)
 		if n == 0 {
 			return
 		}
-		deepest := total[zooms[len(zooms)-1]] / n
+		deepest := za[zooms[len(zooms)-1]].total / n
 		for _, z := range zooms {
-			zc := ZoomCompare{Zoom: z, MeanTotalM: total[z] / n, MeanJamM: jam[z] / n, MeanWire: wire[z] / n}
+			a := za[z]
+			zc := ZoomCompare{Zoom: z, MeanTotalM: a.total / n, MeanJamM: a.jam / n, MeanWire: a.wire / n, FreshFootprints: a.fresh, StaleFootprints: a.stale}
+			if a.fresh > 0 {
+				zc.MeanJamFreshM = a.jamFresh / float64(a.fresh)
+			}
 			if deepest > 0 {
 				zc.PctOfDeepst = 100 * zc.MeanTotalM / deepest
 			}
 			s.Compare = append(s.Compare, zc)
+		}
+		s.AllFresh = &AllFresh{Footprints: allFresh, MeanNonGreenM: map[string]float64{}}
+		if allFresh > 0 {
+			for _, z := range zooms {
+				s.AllFresh.MeanNonGreenM[strconv.Itoa(z)] = allFreshJam[z] / float64(allFresh)
+			}
 		}
 	})
 }
@@ -686,7 +763,7 @@ func handleSurvey(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "quét toàn thành phố cần confirm=full", http.StatusBadRequest)
 			return
 		}
-		j, err := startSurvey(mode, zoom, conc, sample)
+		j, err := startSurvey(mode, zoom, conc, sample, q.Get("nonempty") == "1")
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
