@@ -307,6 +307,20 @@ tr:hover td { background:var(--surface2); }
               gọi trực tiếp</b> — mọi yêu cầu đều đi qua server. Khóa chỉ lưu ở server, không bao giờ gửi về trình duyệt kể
               cả cho admin. Để trống và lưu Settings sẽ <b>giữ nguyên</b> khóa đã có; bấm "Xoá" để gỡ khóa đang lưu.
             </p>
+            <div style="margin-top:.6rem;padding-top:.6rem;border-top:1px dashed var(--border)">
+              <div style="display:flex;align-items:center;gap:.5rem;flex-wrap:wrap">
+                <button type="button" class="btn btn-secondary btn-sm" id="vmlSampleBtn" onclick="fetchLiveTrafficSamples()">🧪 Tải tile mẫu</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="vmlSampleDlBtn" style="display:none" onclick="downloadLiveTrafficSamples()">⬇ Tải về (.zip)</button>
+                <span id="vmlSampleStatus" style="font-size:.76rem;color:var(--text-muted)"></span>
+              </div>
+              <div id="vmlSampleResult" style="font-size:.74rem;margin-top:.4rem"></div>
+              <p style="font-size:.73rem;color:var(--text-muted);margin:.3rem 0 0">
+                Lấy 3 tile traffic thật (zoom 12, 14, 16 — trung tâm TP.HCM) từ VietMap bằng khóa đã lưu ở trên và lưu vào thư mục
+                <code>traffic_live_samples</code> cạnh file cấu hình trên server (giữ 10 lần gần nhất). Mỗi tile gồm tệp <code>.pbf</code> và
+                tệp header phản hồi — khóa API <b>không</b> được ghi vào bất kỳ tệp nào. Dùng để xem cấu trúc, kích thước và cách cache
+                của dữ liệu trước khi thiết kế việc lưu lịch sử. Cần lưu khóa ở trên trước.
+              </p>
+            </div>
           </div>
           <div>
             <label style="font-size:.8rem;font-weight:600;display:block;margin-bottom:.35rem">Snapshot Refresh Interval (giây)</label>
@@ -3487,6 +3501,48 @@ async function saveSettings() {
     setTimeout(() => { msg.style.display = 'none'; }, 2500);
   } catch (e) {
     alert('Save failed: ' + e.message);
+  }
+}
+
+
+// ── VietMap Live Traffic: tải tile mẫu (admin) ───────────────────────
+async function fetchLiveTrafficSamples() {
+  const btn = document.getElementById('vmlSampleBtn');
+  const st = document.getElementById('vmlSampleStatus');
+  const out = document.getElementById('vmlSampleResult');
+  btn.disabled = true; st.textContent = 'Đang tải 3 tile từ VietMap…'; out.innerHTML = '';
+  try {
+    const run = await apiFetch('/api/traffic-live-samples', { method: 'POST' });
+    const bad = run.tiles.filter(t => t.error).length;
+    st.textContent = bad ? `Xong, ${bad}/${run.tiles.length} tile lỗi` : `✓ Đã lưu ${run.tiles.length} tile`;
+    document.getElementById('vmlSampleDlBtn').style.display = '';
+    const hdr = (t, k) => (t.headers && t.headers[k]) || '—';
+    out.innerHTML = `<div style="color:var(--text-muted);margin-bottom:.25rem">Đã lưu tại: <code>${escHtml(run.dir)}</code></div>` +
+      '<table style="border-collapse:collapse;width:100%"><tr style="text-align:left;color:var(--text-muted)"><th>Tile</th><th>HTTP</th><th>Gửi qua mạng</th><th>Sau giải nén</th><th>ETag</th><th>Cache-Control</th><th></th></tr>' +
+      run.tiles.map(t => `<tr><td><code>${escHtml(t.tile)}</code></td><td>${t.status || '—'}</td><td>${t.wireBytes.toLocaleString('vi-VN')} B${t.gzipped ? ' (gzip)' : ''}</td>` +
+        `<td>${t.decodedBytes ? t.decodedBytes.toLocaleString('vi-VN') + ' B' : '—'}</td><td>${escHtml(hdr(t, 'Etag'))}</td><td>${escHtml(hdr(t, 'Cache-Control'))}</td>` +
+        `<td style="color:var(--danger,#dc2626)">${escHtml(t.error || '')}</td></tr>`).join('') + '</table>';
+  } catch (e) {
+    st.textContent = '✗ ' + e.message;
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function downloadLiveTrafficSamples() {
+  const st = document.getElementById('vmlSampleStatus');
+  try {
+    const res = await fetch('/api/traffic-live-samples', { headers: { 'Authorization': 'Bearer ' + (getToken() || '') } });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 120));
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    const cd = res.headers.get('Content-Disposition') || '';
+    a.href = URL.createObjectURL(blob);
+    a.download = (cd.match(/filename="([^"]+)"/) || [])[1] || 'traffic-live-samples.zip';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  } catch (e) {
+    st.textContent = '✗ ' + e.message;
   }
 }
 

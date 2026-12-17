@@ -78,6 +78,9 @@ func startTrafficLiveCacheSweeper() {
 func registerTrafficLiveHandler() {
 	startTrafficLiveCacheSweeper()
 	http.HandleFunc("/api/traffic-live/", trafficLiveTileHandler)
+	// Admin-only sample-tile tool. Deliberately NOT under /api/traffic-live/:
+	// users holding AllowTrafficLive may use every path under that prefix.
+	http.HandleFunc(trafficLiveSamplesPath, trafficLiveSamplesHandler)
 }
 
 // trafficLiveTileHandler GET /api/traffic-live/{z}/{x}/{y}
@@ -108,7 +111,7 @@ func trafficLiveTileHandler(w http.ResponseWriter, r *http.Request) {
 
 	fetched, status, err := fetchTrafficLiveTile(z, x, y, apiKey, entry)
 	if err != nil {
-		log.Warn().Err(err).Str("tile", key).Msg("[auth] live traffic tile fetch failed")
+		log.Warn().Str("error", redactAPIKey(err, apiKey)).Str("tile", key).Msg("[auth] live traffic tile fetch failed")
 		http.Error(w, "upstream error", http.StatusBadGateway)
 		return
 	}
