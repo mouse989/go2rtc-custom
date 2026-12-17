@@ -3517,11 +3517,15 @@ async function fetchLiveTrafficSamples() {
     st.textContent = bad ? `Xong, ${bad}/${run.tiles.length} tile lỗi` : `✓ Đã lưu ${run.tiles.length} tile`;
     document.getElementById('vmlSampleDlBtn').style.display = '';
     const hdr = (t, k) => (t.headers && t.headers[k]) || '—';
-    out.innerHTML = `<div style="color:var(--text-muted);margin-bottom:.25rem">Đã lưu tại: <code>${escHtml(run.dir)}</code></div>` +
-      '<table style="border-collapse:collapse;width:100%"><tr style="text-align:left;color:var(--text-muted)"><th>Tile</th><th>HTTP</th><th>Gửi qua mạng</th><th>Sau giải nén</th><th>ETag</th><th>Cache-Control</th><th></th></tr>' +
-      run.tiles.map(t => `<tr><td><code>${escHtml(t.tile)}</code></td><td>${t.status || '—'}</td><td>${t.wireBytes.toLocaleString('vi-VN')} B${t.gzipped ? ' (gzip)' : ''}</td>` +
-        `<td>${t.decodedBytes ? t.decodedBytes.toLocaleString('vi-VN') + ' B' : '—'}</td><td>${escHtml(hdr(t, 'Etag'))}</td><td>${escHtml(hdr(t, 'Cache-Control'))}</td>` +
-        `<td style="color:var(--danger,#dc2626)">${escHtml(t.error || '')}</td></tr>`).join('') + '</table>';
+    // Danh sách xếp dọc, tự xuống dòng — không dùng bảng rộng (tràn khỏi thẻ Settings).
+    const num = n => Number(n || 0).toLocaleString('vi-VN');
+    out.innerHTML = `<div style="color:var(--text-muted);margin-bottom:.35rem;overflow-wrap:anywhere">Đã lưu tại: <code>${escHtml(run.dir)}</code></div>` +
+      run.tiles.map(t => `<div style="border:1px solid var(--border);border-radius:8px;padding:.45rem .6rem;margin-bottom:.35rem;background:var(--surface2);overflow-wrap:anywhere;line-height:1.55">` +
+        `<div><code style="font-weight:700">${escHtml(t.tile)}</code> · HTTP <b>${t.status || '—'}</b> · ` +
+        `${num(t.wireBytes)} B${t.gzipped ? ' (gzip)' : ''}${t.decodedBytes ? ' → ' + num(t.decodedBytes) + ' B sau giải nén' : ''}</div>` +
+        (t.error ? `<div style="color:var(--danger,#dc2626)">${escHtml(t.error)}</div>` : '') +
+        `<div style="color:var(--text-muted)">ETag: ${escHtml(hdr(t, 'Etag'))}</div>` +
+        `<div style="color:var(--text-muted)">Cache-Control: ${escHtml(hdr(t, 'Cache-Control'))}</div></div>`).join('');
   } catch (e) {
     st.textContent = '✗ ' + e.message;
   } finally {
