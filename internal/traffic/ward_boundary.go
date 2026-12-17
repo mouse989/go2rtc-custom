@@ -266,3 +266,27 @@ func pointInWards(lat, lng float64, selectedWards []*WardBoundary) bool {
 	}
 	return false
 }
+
+// WardPolygon is one imported ward's outline for other packages (the Live
+// Traffic tile survey/collector derives its tile list from it): Rings are
+// [lat,lng] pairs, open — same convention as WardBoundary.
+type WardPolygon struct {
+	ID    string
+	Name  string
+	Rings [][][2]float64
+}
+
+// WardPolygons returns every imported ward with its rings (empty when no KML
+// has been imported yet).
+func WardPolygons() []WardPolygon {
+	ws := listWardBoundaries()
+	out := make([]WardPolygon, 0, len(ws))
+	for _, w := range ws {
+		wp := WardPolygon{ID: w.ID, Name: w.Name}
+		for _, r := range w.Rings {
+			wp.Rings = append(wp.Rings, [][2]float64(r))
+		}
+		out = append(out, wp)
+	}
+	return out
+}

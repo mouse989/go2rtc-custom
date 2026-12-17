@@ -123,6 +123,10 @@
       <svg viewBox="0 0 20 20" fill="currentColor"><path d="M2 10a8 8 0 018-8v8h8a8 8 0 11-16 0z"/><path d="M12 2.252A8.014 8.014 0 0117.748 8H12V2.252z"/></svg>
       Thống kê
     </a>
+    <a href="/jamhistory.html" class="nav-item" data-tab-require="thong_ke" style="display:none">
+      <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm1-12a1 1 0 10-2 0v4a1 1 0 00.293.707l2.5 2.5a1 1 0 001.414-1.414L11 9.586V6z" clip-rule="evenodd"/></svg>
+      Live Traffic (lịch sử)
+    </a>
     <a href="/subadmin.html" class="nav-item" data-tab-require="subadmin" style="display:none">
       <svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M9.661 2.237a2 2 0 01.678 0 11.947 11.947 0 007.078 2.749.5.5 0 01.479.425c.069.52.104 1.05.104 1.59 0 5.162-3.26 9.563-7.834 11.256a.48.48 0 01-.332 0C5.26 16.564 2 12.163 2 7c0-.538.035-1.069.104-1.589a.5.5 0 01.48-.425 11.947 11.947 0 007.077-2.75z" clip-rule="evenodd"/></svg>
       Sub Admin
@@ -229,7 +233,8 @@
         <div id="fcHsTotal" style="font-size:.8rem;color:var(--text-secondary);margin-bottom:.6rem"></div>
         <div style="display:flex;gap:1rem;flex-wrap:wrap">
           <div style="flex:1;min-width:300px">
-            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình (cột) và TTI cao nhất (chấm đỏ) theo khung 30 phút</div>
+            <div style="font-size:.74rem;color:var(--text-muted);margin-bottom:.3rem">TTI trung bình (cột, tô theo mức LOS) và TTI cao nhất (chấm đỏ) theo khung 30 phút</div>
+            <div id="fcHsLosLegend" style="display:flex;flex-wrap:wrap;gap:.2rem .8rem;font-size:.7rem;color:var(--text-muted);margin-bottom:.3rem"></div>
             <div class="fc-chart-wrap"><canvas id="fcHsTtiChart"></canvas></div>
           </div>
           <div style="flex:1;min-width:300px">
@@ -830,8 +835,8 @@ function fcHsRangeOrNull() {
 // LOS, GET /api/trafficmetrics/config) — không cố định D/E/F. Mặc định tích các
 // mức từ "D" trở lên (giống mặc định của server).
 let _fcHsLos = [
-  { label: 'A', ttiMin: 1.00 }, { label: 'B', ttiMin: 1.18 }, { label: 'C', ttiMin: 1.49 },
-  { label: 'D', ttiMin: 1.96 }, { label: 'E', ttiMin: 2.56 }, { label: 'F', ttiMin: 3.45 },
+  { label: 'A', ttiMin: 1.00, color: '#00E676' }, { label: 'B', ttiMin: 1.18, color: '#64DD17' }, { label: 'C', ttiMin: 1.49, color: '#8BC34A' },
+  { label: 'D', ttiMin: 1.96, color: '#FFC107' }, { label: 'E', ttiMin: 2.56, color: '#FF9800' }, { label: 'F', ttiMin: 3.45, color: '#D50000' },
 ]; // chỉ dùng tới khi (hoặc nếu) cấu hình không tải được
 async function fcHsInitLevels() {
   try {
@@ -921,11 +926,15 @@ async function loadFcHourlyStats() {
   }
 }
 
-// "F (TTI ≥ 3.45)" / "E (TTI 2.56–<3.45), F (TTI ≥ 3.45)" — ngưỡng lấy từ cấu hình admin.
-function fcHsLevelsText(report) {
-  const bands = report.levelBands || [];
-  if (!bands.length) return (report.levels || []).join(',');
-  return bands.map(b => b.ttiMax == null ? `${b.label} (TTI ≥ ${b.ttiMin})` : (b.ttiMin > 0 ? `${b.label} (TTI ${b.ttiMin}–<${b.ttiMax})` : `${b.label} (TTI <${b.ttiMax})`)).join(', ');
+// LOS của 1 giá trị TTI theo bảng LOS của admin (giống trafficmetrics.ClassifyLOS:
+// mức cao nhất có ngưỡng ≤ TTI; thấp hơn mọi ngưỡng → mức thấp nhất).
+function fcHsClassify(tti) {
+  let out = _fcHsLos[0];
+  for (const lv of _fcHsLos) if (tti >= lv.ttiMin) out = lv;
+  return out;
+}
+function fcHsLosBadge(lv) {
+  return `<span style="display:inline-block;padding:0 .45rem;border-radius:4px;color:#fff;font-weight:700;background:${escHtml(lv.color || '#9ca3af')}">LOS ${escHtml(lv.label)}</span>`;
 }
 
 function renderFcHourlyStats(report) {
@@ -937,17 +946,25 @@ function renderFcHourlyStats(report) {
     const h = report.slots[report.peakSlot];
     const endMin = (report.peakSlot + 1) * report.slotMinutes;
     const endLabel = `${String(Math.floor(endMin / 60) % 24).padStart(2, '0')}:${String(endMin % 60).padStart(2, '0')}`;
-    peakEl.textContent = `⚠ Khung giờ ùn tắc nhất: ${h.label}–${endLabel} — ` +
-      `${(h.worstRate * 100).toFixed(0)}% số lần đạt mức ${fcHsLevelsText(report)} (TTI TB ${h.avgTti.toFixed(2)}, cao nhất ${h.maxTti.toFixed(2)}, ${h.count} lượt quét)`;
+    // LOS tự tính từ TTI trung bình của khung, theo bảng LOS của admin.
+    peakEl.innerHTML = `⚠ Khung giờ ùn tắc nhất: ${escHtml(h.label)}–${endLabel} — TTI TB ${h.avgTti.toFixed(2)} · cao nhất ${h.maxTti.toFixed(2)} · ` +
+      `${h.count} lượt quét · ${fcHsLosBadge(fcHsClassify(h.avgTti))}`;
   }
 
   // Số liệu toàn khoảng (mọi lượt quét của đoạn, không chia khung giờ) — cùng
   // cách tính "TTI TB / TTI cao nhất" của trang Gợi ý tuyến cần theo dõi TTI.
   const tot = report.total;
-  document.getElementById('fcHsTotal').textContent = (tot && tot.count > 0)
-    ? `Toàn khoảng ngày: ${tot.count} lượt quét · TTI TB ${tot.avgTti.toFixed(2)} · TTI cao nhất ${tot.maxTti.toFixed(2)} · ` +
-      `đạt mức ${fcHsLevelsText(report)}: ${tot.worstCount} lượt (${(tot.worstRate * 100).toFixed(0)}%)`
+  document.getElementById('fcHsTotal').innerHTML = (tot && tot.count > 0)
+    ? `Toàn khoảng ngày: ${tot.count} lượt quét · TTI TB ${tot.avgTti.toFixed(2)} · cao nhất ${tot.maxTti.toFixed(2)} · ${fcHsLosBadge(fcHsClassify(tot.avgTti))} · ` +
+      `đạt mức ${escHtml((report.levels || []).join(','))}: ${tot.worstCount} lượt (${(tot.worstRate * 100).toFixed(0)}%)`
     : '';
+
+  // Chú giải màu LOS của biểu đồ TTI (ngưỡng theo cấu hình admin).
+  document.getElementById('fcHsLosLegend').innerHTML = _fcHsLos.map((l, i) => {
+    const next = _fcHsLos[i + 1];
+    const rng = !next ? `≥ ${l.ttiMin}` : (i === 0 ? `< ${next.ttiMin}` : `${l.ttiMin}–<${next.ttiMin}`);
+    return `<span style="display:inline-flex;align-items:center;gap:.25rem"><i style="display:inline-block;width:10px;height:10px;border-radius:2px;background:${escHtml(l.color || '#9ca3af')}"></i>${escHtml(l.label)} <span style="opacity:.7">(${rng})</span></span>`;
+  }).join('');
 
   _fcHsCharts.forEach(c => c.destroy());
   _fcHsCharts = [];
@@ -958,7 +975,9 @@ function renderFcHourlyStats(report) {
   _fcHsCharts.push(new Chart(document.getElementById('fcHsTtiChart'), {
     type: 'bar',
     data: { labels, datasets: [
-      { type: 'bar', label: 'TTI trung bình', data: report.slots.map(h => h.avgTti || 0), backgroundColor: '#3b82f6', borderRadius: 2, maxBarThickness: 10, order: 2 },
+      { type: 'bar', label: 'TTI trung bình', data: report.slots.map(h => h.avgTti || 0),
+        // Cột tô theo LOS của TTI trung bình khung đó (bảng LOS admin); khung không có dữ liệu → xám
+        backgroundColor: report.slots.map(h => h.count > 0 ? (fcHsClassify(h.avgTti).color || '#9ca3af') : '#9ca3af'), borderRadius: 2, maxBarThickness: 10, order: 2 },
       // null (không phải 0) cho khung không có dữ liệu → không vẽ điểm giả
       { type: 'line', label: 'TTI cao nhất', data: report.slots.map(h => h.count > 0 ? h.maxTti : null), borderColor: '#ef4444', backgroundColor: '#ef4444',
         borderWidth: 1.5, pointRadius: 2.5, pointHoverRadius: 4, showLine: false, order: 1 },
@@ -966,8 +985,9 @@ function renderFcHourlyStats(report) {
     options: {
       responsive: true, maintainAspectRatio: false,
       plugins: {
-        legend: { display: true, labels: { color: txt, boxWidth: 12, font: { size: 10 } } },
-        tooltip: { callbacks: { afterBody: items => { const h = report.slots[items[0].dataIndex]; return h && h.count ? `${h.count} lượt quét` : ''; } } },
+        // Chú giải cột nằm ở dòng LOS phía trên; ở đây chỉ giữ chấm "TTI cao nhất"
+        legend: { display: true, labels: { color: txt, boxWidth: 12, font: { size: 10 }, filter: it => it.text === 'TTI cao nhất' } },
+        tooltip: { callbacks: { afterBody: items => { const h = report.slots[items[0].dataIndex]; return h && h.count ? [`${h.count} lượt quét`, `LOS ${fcHsClassify(h.avgTti).label} (theo TTI trung bình)`] : ''; } } },
       },
       scales: {
         x: { ticks: { color: txt, maxRotation: 0, autoSkip: true, maxTicksLimit: 12, font: { size: 10 } }, grid: { display: false } },

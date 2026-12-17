@@ -1,10 +1,21 @@
 package auth
 
 import (
+	"archive/zip"
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/AlexxIT/go2rtc/internal/app"
 )
 
 func TestParseTileXYZ(t *testing.T) {
@@ -258,5 +269,145 @@ func TestUserCanAccessPathTrafficLive(t *testing.T) {
 	ungated := &User{Role: RoleViewer, AllowTrafficLive: false}
 	if userCanAccessPath(ungated, "/api/traffic-live/14/13048/7699") {
 		t.Fatal("a viewer without AllowTrafficLive must not reach /api/traffic-live/*")
+	}
+}
+
+func adminCtx(r *http.Request) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), userContextKey, &User{Username: "admin", Role: RoleAdmin}))
+}
+
+func TestTrafficLiveSamplesAdminOnlyAndNeverLeaksKey(t *testing.T) {
+	initTestSettings(t)
+	const secret = "super-secret-key-123"
+	if err := UpdateSettings(AppSettings{VietmapLiveTrafficAPIKey: secret}); err != nil {
+		t.Fatalf("UpdateSettings: %v", err)
+	}
+	oldCfg := app.ConfigPath
+	app.ConfigPath = filepath.Join(t.TempDir(), "go2rtc.yaml")
+	t.Cleanup(func() { app.ConfigPath = oldCfg })
+
+	var gotTiles []string
+	withTrafficLiveUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		gotTiles = append(gotTiles, strings.TrimPrefix(r.URL.Path, "/"))
+		if r.URL.Query().Get("api_key") != secret {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/16/") { // the zoom-16 tile is "forbidden" → recorded as an error
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		var buf bytes.Buffer
+		zw := gzip.NewWriter(&buf)
+		_, _ = zw.Write([]byte("fake-mvt-" + r.URL.Path))
+		_ = zw.Close()
+		w.Header().Set("Content-Type", "application/x-protobuf")
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Set("ETag", `"abc"`)
+		w.Header().Set("Cache-Control", "max-age=120")
+		_, _ = w.Write(buf.Bytes())
+	})
+
+	// Not an admin → 403, and no upstream call at all.
+	viewer := httptest.NewRequest(http.MethodPost, trafficLiveSamplesPath, nil)
+	viewer = viewer.WithContext(context.WithValue(viewer.Context(), userContextKey, &User{Username: "v", Role: RoleViewer}))
+	w := httptest.NewRecorder()
+	trafficLiveSamplesHandler(w, viewer)
+	if w.Code != http.StatusForbidden || len(gotTiles) != 0 {
+		t.Fatalf("non-admin: code=%d upstream hits=%d, want 403 / 0", w.Code, len(gotTiles))
+	}
+
+	w = httptest.NewRecorder()
+	trafficLiveSamplesHandler(w, adminCtx(httptest.NewRequest(http.MethodPost, trafficLiveSamplesPath, nil)))
+	if w.Code != http.StatusOK {
+		t.Fatalf("admin POST: %d %s", w.Code, w.Body.String())
+	}
+	if strings.Contains(w.Body.String(), secret) {
+		t.Fatal("API key leaked into the response")
+	}
+	var run sampleRun
+	if err := json.Unmarshal(w.Body.Bytes(), &run); err != nil {
+		t.Fatal(err)
+	}
+	if len(run.Tiles) != len(defaultSampleTiles) || len(gotTiles) != len(defaultSampleTiles) {
+		t.Fatalf("tiles = %d, upstream hits = %d, want %d", len(run.Tiles), len(gotTiles), len(defaultSampleTiles))
+	}
+	okTile := run.Tiles[1] // zoom 14
+	if okTile.Status != 200 || !okTile.Gzipped || okTile.DecodedBytes != len("fake-mvt-/14/13048/7699") || okTile.WireBytes == okTile.DecodedBytes {
+		t.Errorf("zoom-14 tile result wrong: %+v", okTile)
+	}
+	if okTile.Headers["Etag"] != `"abc"` {
+		t.Errorf("headers not recorded: %+v", okTile.Headers)
+	}
+	data, err := os.ReadFile(filepath.Join(run.Dir, okTile.File))
+	if err != nil || string(data) != "fake-mvt-/14/13048/7699" {
+		t.Errorf("saved .pbf wrong: %q err=%v", data, err)
+	}
+	if bad := run.Tiles[2]; bad.Status != 403 || !strings.Contains(bad.Error, "403") {
+		t.Errorf("403 tile not reported: %+v", bad)
+	}
+	// Nothing on disk contains the key.
+	entries, _ := os.ReadDir(run.Dir)
+	for _, e := range entries {
+		b, _ := os.ReadFile(filepath.Join(run.Dir, e.Name()))
+		if strings.Contains(string(b), secret) {
+			t.Errorf("API key found in saved file %s", e.Name())
+		}
+	}
+
+	// Download → a zip with every file, still no key.
+	w = httptest.NewRecorder()
+	trafficLiveSamplesHandler(w, adminCtx(httptest.NewRequest(http.MethodGet, trafficLiveSamplesPath, nil)))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/zip" {
+		t.Fatalf("download: %d %s", w.Code, w.Header().Get("Content-Type"))
+	}
+	zr, err := zip.NewReader(bytes.NewReader(w.Body.Bytes()), int64(w.Body.Len()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := map[string]bool{}
+	for _, f := range zr.File {
+		names[f.Name] = true
+		rc, _ := f.Open()
+		b, _ := io.ReadAll(rc)
+		rc.Close()
+		if strings.Contains(string(b), secret) {
+			t.Errorf("API key in zip entry %s", f.Name)
+		}
+	}
+	for _, want := range []string{"14_13048_7699.pbf", "14_13048_7699.headers.txt", "summary.json"} {
+		if !names[want] {
+			t.Errorf("zip missing %s (has %v)", want, names)
+		}
+	}
+
+	// A connection error must not echo the key either.
+	trafficLiveUpstreamBase = "http://127.0.0.1:1" // closed port
+	w = httptest.NewRecorder()
+	trafficLiveSamplesHandler(w, adminCtx(httptest.NewRequest(http.MethodPost, trafficLiveSamplesPath+"?tiles=14/1/1", nil)))
+	if strings.Contains(w.Body.String(), secret) || !strings.Contains(w.Body.String(), "error") {
+		t.Errorf("network-error path: %s", w.Body.String())
+	}
+	// Bad tile list is rejected.
+	w = httptest.NewRecorder()
+	trafficLiveSamplesHandler(w, adminCtx(httptest.NewRequest(http.MethodPost, trafficLiveSamplesPath+"?tiles=../../x", nil)))
+	if w.Code != http.StatusBadRequest {
+		t.Errorf("bad tile: %d", w.Code)
+	}
+}
+
+// VietMap's guide: don't re-fetch a tile more often than every ~120s. The
+// CDN's own max-age is shorter (13–59s seen) and must not shorten our cache.
+func TestTrafficLiveCacheTTLIgnoresShorterUpstreamMaxAge(t *testing.T) {
+	withTrafficLiveUpstream(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "public, max-age=13, s-maxage=13")
+		_, _ = w.Write([]byte("x"))
+	})
+	e, status, err := fetchTrafficLiveTile(14, 1, 1, "k", nil)
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("fetch: %v %d", err, status)
+	}
+	if left := time.Until(e.expiresAt); left < 115*time.Second {
+		t.Errorf("cache lifetime = %v, want ≈120s regardless of upstream max-age=13", left)
 	}
 }

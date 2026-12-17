@@ -335,7 +335,7 @@ var tabExtraPaths = map[string][]string{
 	// AllowMapGIS flag; internal/gis/api.go's own requireGISViewer accepts
 	// either. Nothing under /api/gis/layers (layer/feature CRUD) is listed
 	// here — this tab is read-only, same as every other GIS viewer.
-	TabThongKe: {"/api/thong-ke", "/api/gis/data"},
+	TabThongKe: {"/api/thong-ke", "/api/gis/data", "/api/jamhist"},
 }
 
 func extractToken(r *http.Request) string {
@@ -597,4 +597,12 @@ func respondUnauthorized(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusUnauthorized)
 	_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
+}
+
+// ContextWithUser returns ctx carrying u as the authenticated user, exactly as
+// the auth middleware does. Intended for other packages' handler tests; it
+// bypasses nothing in the HTTP stack (the middleware still decides who gets a
+// user in a real request).
+func ContextWithUser(ctx context.Context, u *User) context.Context {
+	return context.WithValue(ctx, userContextKey, u)
 }

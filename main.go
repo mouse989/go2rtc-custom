@@ -33,6 +33,7 @@ import (
 	"github.com/AlexxIT/go2rtc/internal/incidents"
 	"github.com/AlexxIT/go2rtc/internal/isapi"
 	"github.com/AlexxIT/go2rtc/internal/ivideon"
+	"github.com/AlexxIT/go2rtc/internal/jamtiles"
 	"github.com/AlexxIT/go2rtc/internal/kasa"
 	"github.com/AlexxIT/go2rtc/internal/mjpeg"
 	"github.com/AlexxIT/go2rtc/internal/monitor"
@@ -144,6 +145,7 @@ func main() {
 		{"aievent", aievent.Init},
 		{"trafficflow", trafficflow.Init},
 		{"openapi", openapi.Init},
+		{"jamtiles", jamtiles.Init},
 		{"trafficinsight", trafficinsight.Init},
 		{"gis", gis.Init},
 		{"aianalyze", aianalyze.Init},
