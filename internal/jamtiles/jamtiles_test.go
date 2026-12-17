@@ -441,3 +441,7 @@ func TestCompareNonEmptySamplingAndFreshness(t *testing.T) {
 		t.Errorf("AllFresh = %+v, want 0 footprints", v.Summary.AllFresh)
 	}
 }
+
+func adminCtxForTest(ctx context.Context) context.Context {
+	return auth.ContextWithUser(ctx, &auth.User{Username: "admin", Role: auth.RoleAdmin})
+}

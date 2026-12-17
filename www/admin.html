@@ -687,6 +687,45 @@ Nghẽn đầu nút = (JF lớn nhất − JF nhỏ nhất giữa các đoạn c
         </div>
       </div>
 
+      <div class="card" style="max-width:520px;margin-top:1rem" id="jamHistCard">
+        <div style="padding:1.1rem 1.25rem;border-bottom:1px solid var(--border)">
+          <h3 style="font-size:.95rem;font-weight:700">🚦 Lưu lịch sử Live Traffic (xanh–vàng–đỏ)</h3>
+        </div>
+        <div style="padding:1.1rem 1.25rem;display:flex;flex-direction:column;gap:.7rem;font-size:.8rem">
+          <p style="font-size:.74rem;color:var(--text-muted);margin:0">
+            Mỗi chu kỳ tải các tile phủ ranh 168 phường/xã từ VietMap và chỉ lưu các đoạn <b>vàng / đỏ / đỏ sẫm</b> của tile có dữ liệu <b>tươi</b>
+            (đọc tuổi tile). Tile cũ hoặc trống chỉ hỏi lại thưa. Dữ liệu lưu thành <b>từng tệp theo tuần hoặc tháng</b> — sao lưu sang máy khác bằng nút ⬇ rồi nạp lại bằng nút ⬆ khi cần.
+            <b>Mặc định tắt</b>; chỉ bật khi VietMap đã đồng ý khối lượng gọi.
+          </p>
+          <div id="jhStatus" style="padding:.5rem .65rem;border:1px solid var(--border);border-radius:8px;background:var(--surface2);line-height:1.6;overflow-wrap:anywhere">Đang tải…</div>
+          <label style="display:flex;align-items:center;gap:.5rem;cursor:pointer;font-weight:600"><input type="checkbox" id="jhEnabled" style="width:auto"> Bật thu thập lịch sử</label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.55rem">
+            <label>Zoom tile <input type="number" id="jhZoom" min="10" max="17" style="width:100%"></label>
+            <label>Chu kỳ (giây, ≥120) <input type="number" id="jhInterval" min="120" max="3600" style="width:100%"></label>
+            <label>Số luồng song song <input type="number" id="jhConc" min="1" max="32" style="width:100%"></label>
+            <label>Ngưỡng tươi (giây) <input type="number" id="jhFresh" min="120" max="3600" style="width:100%"></label>
+            <label>Hỏi lại tile cũ mỗi … vòng <input type="number" id="jhRecheck" min="1" max="288" style="width:100%"></label>
+            <label>Mỗi tệp là <select id="jhRotation" style="width:100%"><option value="week">1 tuần</option><option value="month">1 tháng</option></select></label>
+            <label>Tự xóa tệp cũ sau (ngày, 0 = giữ mãi) <input type="number" id="jhRetention" min="0" max="3650" style="width:100%"></label>
+          </div>
+          <label>Thư mục lưu (để trống = mặc định cạnh file cấu hình) <input type="text" id="jhDataDir" placeholder="ví dụ D:\jamtiles_data" style="width:100%;font-family:monospace"></label>
+          <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn btn-primary btn-sm" onclick="jhSave()">💾 Lưu cấu hình</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="jhOnce()">▶ Chạy thử 1 vòng</button>
+            <span id="jhMsg" style="font-size:.76rem;color:var(--text-muted)"></span>
+          </div>
+          <div style="border-top:1px solid var(--border);padding-top:.6rem">
+            <div style="font-weight:600;margin-bottom:.35rem">📁 Tệp lịch sử</div>
+            <div id="jhFiles" style="display:flex;flex-direction:column;gap:.35rem"></div>
+            <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin-top:.5rem">
+              <input type="file" id="jhUploadFile" accept=".db,.gz" style="font-size:.76rem;max-width:220px">
+              <label style="font-size:.76rem"><input type="checkbox" id="jhReplace" style="width:auto"> ghi đè nếu đã có</label>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="jhUpload()">⬆ Nạp lại tệp sao lưu</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="card" style="max-width:520px;margin-top:1rem" id="apiLogCard">
         <div style="padding:1.1rem 1.25rem;border-bottom:1px solid var(--border)">
           <h3 style="font-size:.95rem;font-weight:700">🌐 Ghi log yêu cầu API (debug)</h3>
@@ -3058,6 +3097,7 @@ async function loadSettings() {
   } catch (e) {}
   loadRtspCreds();
   loadApiLogCfg();
+  jhLoad();
   loadModules();
   loadAIClassColors();
   loadJfColorStops();
@@ -3678,6 +3718,133 @@ async function jtDownload() {
     setTimeout(() => URL.revokeObjectURL(a.href), 1000);
   } catch (e) { toast('✗ ' + e.message, 'error'); }
 }
+
+
+// ── Lưu lịch sử Live Traffic (collector) ───────────────────────────
+const jhNum = (n, d = 0) => Number(n || 0).toLocaleString('vi-VN', { maximumFractionDigits: d });
+const jhMB = b => jhNum(b / 1048576, 1) + ' MB';
+
+function jhFillConfig(c) {
+  document.getElementById('jhEnabled').checked = !!c.enabled;
+  document.getElementById('jhZoom').value = c.zoom;
+  document.getElementById('jhInterval').value = c.intervalSec;
+  document.getElementById('jhConc').value = c.concurrency;
+  document.getElementById('jhFresh').value = c.freshMaxAgeSec;
+  document.getElementById('jhRecheck').value = c.staleRecheckCycles;
+  document.getElementById('jhRotation').value = c.rotation;
+  document.getElementById('jhRetention').value = c.retentionDays;
+  document.getElementById('jhDataDir').value = c.dataDir || '';
+}
+
+function jhRenderStatus(s) {
+  const el = document.getElementById('jhStatus');
+  const lc = s.lastCycle;
+  let h = s.blocked ? `<div style="color:var(--danger,#dc2626)">⛔ ${escHtml(s.blocked)}</div>` : '';
+  h += `<div>${s.running ? '⏳ <b>Đang chạy một vòng…</b>' : s.enabled ? '🟢 <b>Đang bật</b>' : '⚪ <b>Đang tắt</b>'}` +
+    `${s.nextRun && s.enabled ? ' · vòng kế: ' + escHtml(new Date(s.nextRun).toLocaleTimeString('vi-VN')) : ''} · ${jhNum(s.cyclesDone)} vòng từ lúc khởi động · ${jhNum(s.requestsSinceStart)} yêu cầu</div>`;
+  if (lc) {
+    h += `<div>Vòng gần nhất (${escHtml(new Date(lc.ts).toLocaleTimeString('vi-VN'))}, ${jhNum(lc.durationMs / 1000, 1)} giây): hỏi ${jhNum(lc.polled)} tile → tươi <b>${jhNum(lc.fresh)}</b> · cũ ${jhNum(lc.stale)} · trống ${jhNum(lc.empty)} · lỗi ${jhNum(lc.errors)} · đoạn vàng/đỏ ≈ <b>${jhNum(lc.jamKm, 1)} km</b></div>`;
+  }
+  h += `<div style="color:var(--text-muted)">Kế hoạch ${jhNum(s.plannedTiles)} tile · đã biết: ${jhNum(s.knownFresh)} tươi / ${jhNum(s.knownStale)} cũ / ${jhNum(s.knownEmpty)} trống${s.currentFile ? ' · đang ghi: <code>' + escHtml(s.currentFile) + '</code>' : ''}</div>`;
+  if (s.lastError && !s.blocked) h += `<div style="color:var(--danger,#dc2626)">⚠ ${escHtml(s.lastError)}</div>`;
+  el.innerHTML = h;
+}
+
+function jhRenderFiles(d) {
+  const el = document.getElementById('jhFiles');
+  const segs = d.segments || [];
+  if (!segs.length) { el.innerHTML = `<div style="color:var(--text-muted)">Chưa có tệp nào. Thư mục: <code>${escHtml(d.dir || '')}</code></div>`; return; }
+  el.innerHTML = `<div style="color:var(--text-muted);overflow-wrap:anywhere">Thư mục: <code>${escHtml(d.dir || '')}</code></div>` + segs.slice().reverse().map(g =>
+    `<div style="border:1px solid var(--border);border-radius:8px;padding:.4rem .55rem;background:var(--surface2);overflow-wrap:anywhere">` +
+    `<div><code style="font-weight:700">${escHtml(g.name)}.db</code>${g.active ? ' <span style="color:#16a34a">● đang ghi</span>' : ''}</div>` +
+    `<div style="color:var(--text-muted)">${escHtml(g.periodStart || '')} → ${escHtml(g.periodEnd || '')} · ${jhNum(g.cycles)} vòng · ${jhMB(g.sizeBytes)}</div>` +
+    `<div style="display:flex;gap:.4rem;margin-top:.25rem"><button type="button" class="btn btn-secondary btn-sm" onclick="jhDownload('${escHtml(g.name)}')">⬇ Sao lưu (.gz)</button>` +
+    `<button type="button" class="btn btn-danger btn-sm" ${g.active ? 'disabled title="Đang ghi — tắt thu thập trước"' : ''} onclick="jhDelete('${escHtml(g.name)}')">🗑 Xóa</button></div></div>`).join('');
+}
+
+async function jhRefreshStatus() {
+  try { jhRenderStatus(await apiFetch('/api/jamtiles/status')); } catch (e) { /* page not ready */ }
+}
+async function jhRefreshFiles() {
+  try { jhRenderFiles(await apiFetch('/api/jamtiles/segments')); } catch (e) { /* ignore */ }
+}
+async function jhLoad() {
+  try {
+    const c = await apiFetch('/api/jamtiles/config');
+    jhFillConfig(c.config);
+  } catch (e) { document.getElementById('jhStatus').textContent = '✗ ' + e.message; return; }
+  jhRefreshStatus(); jhRefreshFiles();
+}
+
+async function jhSave() {
+  const msg = document.getElementById('jhMsg');
+  const n = id => parseInt(document.getElementById(id).value, 10);
+  const body = {
+    enabled: document.getElementById('jhEnabled').checked, zoom: n('jhZoom'), intervalSec: n('jhInterval'), concurrency: n('jhConc'),
+    freshMaxAgeSec: n('jhFresh'), staleRecheckCycles: n('jhRecheck'), rotation: document.getElementById('jhRotation').value,
+    retentionDays: n('jhRetention') || 0, dataDir: document.getElementById('jhDataDir').value.trim(),
+  };
+  if (body.enabled && !confirm('Bật thu thập lịch sử? Hệ thống sẽ gọi VietMap định kỳ (vòng đầu hỏi toàn bộ tile của ranh phường/xã). Chỉ bật khi VietMap đã đồng ý khối lượng này.')) return;
+  try {
+    const r = await apiFetch('/api/jamtiles/config', { method: 'PUT', body });
+    jhFillConfig(r.config);
+    msg.textContent = '✓ Đã lưu' + (r.config.enabled ? ' — thu thập đang bật' : '');
+    jhRefreshStatus(); jhRefreshFiles();
+  } catch (e) { msg.textContent = '✗ ' + e.message; }
+}
+
+async function jhOnce() {
+  const msg = document.getElementById('jhMsg');
+  if (!confirm('Chạy thử 1 vòng ngay (gọi VietMap khoảng vài nghìn yêu cầu, ghi vào tệp hiện tại)?')) return;
+  try {
+    await apiFetch('/api/jamtiles/collector?action=once&confirm=1', { method: 'POST' });
+    msg.textContent = '⏳ Đang chạy 1 vòng…';
+    setTimeout(jhRefreshStatus, 1500);
+  } catch (e) { msg.textContent = '✗ ' + e.message; }
+}
+
+async function jhDownload(name) {
+  const msg = document.getElementById('jhMsg');
+  msg.textContent = 'Đang tạo bản sao lưu…';
+  try {
+    const res = await fetch('/api/jamtiles/segments/download?name=' + encodeURIComponent(name), { headers: { 'Authorization': 'Bearer ' + (getToken() || '') } });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + (await res.text()).slice(0, 120));
+    const blob = await res.blob();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name + '.db.gz';
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    msg.textContent = '✓ Đã tải ' + name + '.db.gz';
+  } catch (e) { msg.textContent = '✗ ' + e.message; }
+}
+
+async function jhDelete(name) {
+  if (!confirm('Xóa tệp ' + name + '.db khỏi server? Hãy chắc là đã sao lưu — không thể hoàn tác.')) return;
+  try {
+    await apiFetch('/api/jamtiles/segments?name=' + encodeURIComponent(name), { method: 'DELETE' });
+    jhRefreshFiles();
+  } catch (e) { document.getElementById('jhMsg').textContent = '✗ ' + e.message; }
+}
+
+async function jhUpload() {
+  const msg = document.getElementById('jhMsg');
+  const f = document.getElementById('jhUploadFile').files[0];
+  if (!f) { msg.textContent = 'Chọn tệp .db hoặc .db.gz đã sao lưu'; return; }
+  msg.textContent = 'Đang nạp ' + f.name + ' (' + jhMB(f.size) + ')…';
+  try {
+    const res = await fetch('/api/jamtiles/segments/upload' + (document.getElementById('jhReplace').checked ? '?replace=1' : ''),
+      { method: 'POST', headers: { 'Authorization': 'Bearer ' + (getToken() || ''), 'Content-Type': 'application/octet-stream' }, body: f });
+    if (!res.ok) throw new Error((await res.text()).trim().slice(0, 200));
+    const r = await res.json();
+    msg.textContent = '✓ Đã nạp ' + r.name;
+    jhRefreshFiles();
+  } catch (e) { msg.textContent = '✗ ' + e.message; }
+}
+
+setInterval(() => {
+  const sec = document.getElementById('settingsSection');
+  if (!document.hidden && sec && sec.style.display !== 'none') jhRefreshStatus();
+}, 5000);
 
 // clearLiveTrafficKey explicitly blanks the VietMap Live Traffic API key.
 // Separate from the main Save Settings flow above, which deliberately never

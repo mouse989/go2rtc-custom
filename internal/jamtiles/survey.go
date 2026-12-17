@@ -838,4 +838,11 @@ func downloadLast(w http.ResponseWriter) {
 func Init() {
 	http.HandleFunc("/api/jamtiles/cover", handleCover)
 	http.HandleFunc("/api/jamtiles/survey", handleSurvey)
+	http.HandleFunc("/api/jamtiles/config", handleConfig)
+	http.HandleFunc("/api/jamtiles/status", handleStatus)
+	http.HandleFunc("/api/jamtiles/collector", handleCollector)
+	http.HandleFunc("/api/jamtiles/segments", handleSegments)
+	http.HandleFunc("/api/jamtiles/segments/download", handleSegmentDownload)
+	http.HandleFunc("/api/jamtiles/segments/upload", handleSegmentUpload)
+	startCollector() // loads jamtiles.json; the collector stays OFF unless an admin enabled it
 }
