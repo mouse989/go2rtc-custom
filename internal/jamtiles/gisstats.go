@@ -229,6 +229,10 @@ type FeatureStat struct {
 	// Timeline (only when a single feature was requested)
 	Slots []SlotStat `json:"slots,omitempty"`
 	Days  []DayStat  `json:"days,omitempty"`
+	// JamLines: the recorded jam (≥ MinState) inside the feature as short LineStrings with
+	// properties n (cycles jammed), n2/n4/n5 (cycles by state), s (worst state), last (unix).
+	JamLines          *geoCollection `json:"jamLines,omitempty"`
+	JamLinesTruncated bool           `json:"jamLinesTruncated,omitempty"`
 }
 
 // SlotStat is one 30-minute slot of the day (Vietnam time).
@@ -333,6 +337,10 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 	for i := range agg {
 		agg[i] = map[int64]*cycAgg{}
 	}
+	var hot *hotAgg
+	if p.OnlyFeat != "" && len(feats) == 1 {
+		hot = newHotAgg()
+	}
 	tiles := make([]Tile, 0, len(byTile))
 	for t := range byTile {
 		tiles = append(tiles, t)
@@ -346,12 +354,19 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 	for _, t := range tiles {
 		idx := byTile[t]
 		var lastLens map[int][6]float64
+		var lastSubs []hotSub
 		err := walkTile(segs, t.X, t.Y, fromU, toU, func(o tileObs) {
 			if !o.Same || lastLens == nil { // geometry changed → evaluate every feature on this tile
 				lastLens = map[int][6]float64{}
 				for _, fi := range idx {
 					lastLens[fi] = feats[fi].lensInside(t, o.Pieces)
 				}
+				if hot != nil {
+					lastSubs = feats[0].subSegs(t, o.Pieces, p.MinState)
+				}
+			}
+			if hot != nil {
+				hot.add(lastSubs, o.TS)
 			}
 			for _, fi := range idx {
 				a := agg[fi][o.TS]
@@ -441,6 +456,10 @@ func computeGisStats(p StatParams) (*StatsReport, error) {
 		}
 		if lastJam > 0 {
 			st.LastJam = time.Unix(lastJam, 0).In(vn).Format(time.RFC3339)
+		}
+		if hot != nil {
+			fc, trunc := hot.collection()
+			st.JamLines, st.JamLinesTruncated = &fc, trunc
 		}
 		if p.OnlyFeat != "" {
 			for i := 0; i < 48; i++ {

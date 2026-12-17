@@ -189,7 +189,7 @@
     <!-- ── Thống kê GIS ── -->
     <div class="jh-section" id="jhStatsPanel" style="display:none">
       <h3>📊 Thống kê theo điểm / tuyến / vùng GIS</h3>
-      <p class="jh-hint">Dữ liệu được lưu cho toàn thành phố rồi lọc theo GIS khi đọc: với mỗi điểm/tuyến/vùng GIS, hệ thống đếm số vòng thu thập mà đoạn ùn nằm trong GIS đó đạt ngưỡng. Tối đa 31 ngày mỗi lần.</p>
+      <p class="jh-hint">Dữ liệu được lưu cho toàn thành phố rồi lọc theo GIS khi đọc: với mỗi điểm/tuyến/vùng GIS, hệ thống đếm số vòng thu thập mà đoạn ùn nằm trong GIS đó đạt ngưỡng. Tối đa 31 ngày mỗi lần. Bấm một dòng để vẽ lên bản đồ các đoạn ùn đã ghi nhận bên trong điểm/tuyến/vùng đó (đúng mức ùn đã chọn ở ô bên dưới).</p>
       <div class="jh-row">
         <label>Lớp GIS</label>
         <select id="jhLayer" style="min-width:220px"></select>
@@ -226,6 +226,7 @@
         <span><i style="background:#9E1414"></i>Đỏ sẫm — ùn tắc nghiêm trọng</span>
         <span><i style="background:rgba(120,140,255,.35);height:.7rem"></i>Vùng có dữ liệu tươi</span>
         <span><i style="background:#2563eb"></i>GIS</span>
+        <span id="jhHotLegend" style="display:none"><i style="background:linear-gradient(90deg,#ffd27a,#f97316,#7f1d1d)"></i>Điểm ùn ghi nhận (theo số vòng)</span>
       </div>
     </div>
 
@@ -239,6 +240,15 @@
         </span>
       </div>
       <div class="jh-status" id="jhDetailInfo"></div>
+      <div class="jh-row" style="margin-top:.5rem">
+        <label style="display:inline-flex;gap:.3rem;align-items:center;color:var(--text)"><input type="checkbox" id="jhHotShow" checked onchange="jhHotRender()"> Vẽ các đoạn ùn đã ghi nhận trên bản đồ</label>
+        <label>Tô màu theo</label>
+        <select id="jhHotMode" onchange="jhHotRender()">
+          <option value="state">Mức ùn nặng nhất (vàng · đỏ · đỏ sẫm)</option>
+          <option value="freq">Số vòng bị ùn (nhạt = ít, sẫm = nhiều)</option>
+        </select>
+        <span class="jh-status" id="jhHotInfo"></span>
+      </div>
       <div style="font-size:.78rem;font-weight:700;margin:.6rem 0 .2rem">Theo khung giờ trong ngày (30 phút) — tỷ lệ vòng ùn</div>
       <div class="jh-chart"><canvas id="jhSlotChart"></canvas></div>
       <div style="font-size:.78rem;font-weight:700;margin:.8rem 0 .2rem">Theo ngày — tỷ lệ vòng ùn</div>
@@ -305,6 +315,7 @@ async function jhInitMap() {
     jhMap.addSource('jh-lines', { type: 'geojson', data: empty });
     jhMap.addSource('jh-gis', { type: 'geojson', data: empty });
     jhMap.addSource('jh-sel', { type: 'geojson', data: empty });
+    jhMap.addSource('jh-hot', { type: 'geojson', data: empty });
     jhMap.addLayer({ id: 'jh-cov-fill', type: 'fill', source: 'jh-cov', paint: { 'fill-color': '#788cff', 'fill-opacity': .12 } });
     jhMap.addLayer({ id: 'jh-cov-line', type: 'line', source: 'jh-cov', paint: { 'line-color': '#788cff', 'line-width': .6, 'line-opacity': .5 } });
     jhMap.addLayer({ id: 'jh-gis-fill', type: 'fill', source: 'jh-gis', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#2563eb', 'fill-opacity': .08 } });
@@ -318,6 +329,19 @@ async function jhInitMap() {
         'line-opacity': .95,
       },
     });
+    jhMap.addLayer({ id: 'jh-hot-line', type: 'line', source: 'jh-hot', layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: { 'line-color': ['match', ['get', 's'], 2, JH_COLORS[2], 4, JH_COLORS[4], 5, JH_COLORS[5], '#888'],
+        'line-width': ['interpolate', ['linear'], ['zoom'], 11, 2, 15, 5, 18, 9], 'line-opacity': .95 } });
+    jhMap.on('click', 'jh-hot-line', e => {
+      const f = e.features && e.features[0]; if (!f) return;
+      const p = f.properties;
+      new vietmapgl.Popup({ closeButton: true, maxWidth: '240px' }).setLngLat(e.lngLat).setHTML(
+        `<div style="font-size:12px;line-height:1.5;color:#111"><b>${fmtNum(p.n)} vòng bị ùn</b><br>` +
+        `vàng ${fmtNum(p.n2)} · đỏ ${fmtNum(p.n4)} · đỏ sẫm ${fmtNum(p.n5)}<br>` +
+        `Nặng nhất: ${escHtml(JH_STATE_NAME[p.s] || '—')}<br>Gần nhất: ${p.last ? fmtDT(+p.last) : '—'}</div>`).addTo(jhMap);
+    });
+    jhMap.on('mouseenter', 'jh-hot-line', () => { jhMap.getCanvas().style.cursor = 'pointer'; });
+    jhMap.on('mouseleave', 'jh-hot-line', () => { jhMap.getCanvas().style.cursor = ''; });
     jhMap.addLayer({ id: 'jh-sel-fill', type: 'fill', source: 'jh-sel', filter: ['==', ['geometry-type'], 'Polygon'], paint: { 'fill-color': '#ff00aa', 'fill-opacity': .12 } });
     jhMap.addLayer({ id: 'jh-sel-line', type: 'line', source: 'jh-sel', filter: ['!=', ['geometry-type'], 'Point'], paint: { 'line-color': '#ff00aa', 'line-width': 3 } });
     jhMap.addLayer({ id: 'jh-sel-pt', type: 'circle', source: 'jh-sel', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#ff00aa', 'circle-radius': 7, 'circle-stroke-color': '#fff', 'circle-stroke-width': 2 } });
@@ -606,6 +630,7 @@ async function jhSelect(id) {
   const row = jhRows.find(f => f.id === id);
   document.getElementById('jhDetailTitle').textContent = '📍 ' + ((row && row.label) || id);
   document.getElementById('jhDetailInfo').textContent = '⏳ Đang tải chi tiết…';
+  jhHotClear();
   let rep;
   try { rep = await apiFetch('/api/jamhist/gis-stats?' + q.toString()); } catch (e) { document.getElementById('jhDetailInfo').textContent = 'Lỗi: ' + e.message; return; }
   if (jhSelFeat !== id) return;
@@ -617,6 +642,8 @@ async function jhSelect(id) {
   document.getElementById('jhJumpLast').style.display = f.lastJam ? '' : 'none';
   document.getElementById('jhJumpLast').dataset.ts = f.lastJam ? String(Math.floor(Date.parse(f.lastJam) / 1000)) : '';
   jhRenderDetailCharts(f);
+  jhHotData = f.jamLines ? { features: f.jamLines.features || [], truncated: !!f.jamLinesTruncated } : { features: [] };
+  jhHotRender();
   document.getElementById('jhMap').scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 function jhBarChart(canvasId, prev, labels, rates, tips) {
@@ -639,6 +666,31 @@ function jhRenderDetailCharts(f) {
   jhSlotChart = jhBarChart('jhSlotChart', jhSlotChart, slots.map(s => s.label), slots.map(s => s.covered ? s.jammed / s.covered * 100 : null), slots.map(tip));
   jhDayStatChart = jhBarChart('jhDayStatChart', jhDayStatChart, days.map(d => d.date), days.map(d => d.covered ? d.jammed / d.covered * 100 : null), days.map(tip));
 }
+// Các đoạn ùn đã ghi nhận bên trong đối tượng GIS đang chọn (jamLines của API).
+let jhHotData = null;
+function jhHotRender() {
+  const info = document.getElementById('jhHotInfo'), leg = document.getElementById('jhHotLegend');
+  const show = document.getElementById('jhHotShow').checked && jhHotData && jhHotData.features.length;
+  if (!show) {
+    jhSrc('jh-hot', JH_EMPTY);
+    leg.style.display = 'none';
+    info.textContent = jhHotData && !jhHotData.features.length ? 'Không có đoạn ùn nào đạt ngưỡng trong khoảng này.' : '';
+    return;
+  }
+  const maxN = jhHotData.features.reduce((m, f) => Math.max(m, f.properties.n), 1);
+  const freq = document.getElementById('jhHotMode').value === 'freq';
+  if (jhMapReady) {
+    jhMap.setPaintProperty('jh-hot-line', 'line-color', freq
+      ? ['interpolate', ['linear'], ['/', ['get', 'n'], maxN], 0, '#ffd27a', 0.5, '#f97316', 1, '#7f1d1d']
+      : ['match', ['get', 's'], 2, JH_COLORS[2], 4, JH_COLORS[4], 5, JH_COLORS[5], '#888']);
+  }
+  // vẽ đoạn ít lần trước, nhiều lần sau (đoạn nặng nằm trên cùng)
+  const feats = jhHotData.features.slice().sort((a, b) => a.properties.n - b.properties.n);
+  jhSrc('jh-hot', { type: 'FeatureCollection', features: feats });
+  leg.style.display = freq ? '' : 'none';
+  info.textContent = `${fmtNum(feats.length)} đoạn ngắn` + (freq ? ` · nhiều nhất ${fmtNum(maxN)} vòng` : '') + (jhHotData.truncated ? ' · (chỉ hiện 30.000 đoạn ùn nhiều nhất)' : '') + ' — bấm vào một đoạn để xem chi tiết';
+}
+function jhHotClear() { jhHotData = null; jhSrc('jh-hot', JH_EMPTY); document.getElementById('jhHotLegend').style.display = 'none'; document.getElementById('jhHotInfo').textContent = ''; }
 function jhJumpLast() {
   const ts = parseInt(document.getElementById('jhJumpLast').dataset.ts, 10);
   if (ts) jhGoTo(ts);
@@ -647,6 +699,7 @@ function jhCloseDetail() {
   jhSelFeat = null;
   document.getElementById('jhDetail').style.display = 'none';
   jhSrc('jh-sel', JH_EMPTY);
+  jhHotClear();
   if (document.getElementById('jhBody').children.length && jhRows.length) jhRenderTable();
 }
 

@@ -215,6 +215,33 @@ func TestGisStatsCountsOnlyLiveCyclesAndCarriesUnchangedRows(t *testing.T) {
 	if err != nil || len(one.Features) != 1 || len(one.Features[0].Slots) != 48 {
 		t.Fatalf("timeline: %v %+v", err, one)
 	}
+	// The jam recorded inside the feature, as drawable sub-segments: every cell was jammed in the
+	// same 3 cycles (red, carried red, dark red); the yellow-only cycle is below the threshold.
+	jl := one.Features[0].JamLines
+	if jl == nil || len(jl.Features) < 15 {
+		t.Fatalf("jamLines: %+v", jl)
+	}
+	var totM float64
+	for _, ft := range jl.Features {
+		pr := ft.Properties
+		if pr["n"] != 3 || pr["n4"] != 2 || pr["n5"] != 1 || pr["n2"] != 0 || pr["s"] != 5 {
+			t.Fatalf("cell props: %v", pr)
+		}
+		c := ft.Geometry["coordinates"].([][2]float64)
+		totM += math.Hypot((c[1][0]-c[0][0])*metersPerDegLng0*math.Cos(lat*math.Pi/180), (c[1][1]-c[0][1])*metersPerDegLat)
+	}
+	if math.Abs(totM-200) > 15 {
+		t.Errorf("jam line length inside the 100 m disc = %.1f m, want ≈ 200", totM)
+	}
+	// A bigger threshold than the data (state 5 only) keeps one cycle per cell.
+	o5, _ := computeGisStats(StatParams{LayerID: layer.ID, From: from, To: to, MinState: 5, MinLenM: 30, OnlyFeat: pt.ID})
+	if f5 := o5.Features[0].JamLines; f5 == nil || len(f5.Features) == 0 || f5.Features[0].Properties["n"] != 1 {
+		t.Errorf("state-5-only jamLines: %+v", f5)
+	}
+	// Not requested for the all-features table.
+	if rep.Features[0].JamLines != nil {
+		t.Error("jamLines must only be returned for a single requested feature")
+	}
 	sl := one.Features[0].Slots
 	if sl[16].Covered != 5 || sl[16].Jammed != 3 || sl[17].Covered != 0 {
 		t.Errorf("slot 08:00 = %+v, slot 08:30 = %+v", sl[16], sl[17])
