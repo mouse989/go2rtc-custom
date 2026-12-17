@@ -159,6 +159,12 @@
       <div class="jh-row">
         <label>Ngày</label>
         <select id="jhDay" onchange="jhLoadDay()"></select>
+        <label>Chỉ hiện từ mức</label>
+        <select id="jhReplayMin" onchange="jhReplayMinChange()" title="Lọc cả bản đồ lẫn biểu đồ theo mức ùn">
+          <option value="2">Tất cả (vàng · đỏ · đỏ sẫm)</option>
+          <option value="4">Ùn tắc trở lên (đỏ · đỏ sẫm)</option>
+          <option value="5">Chỉ ùn nghiêm trọng (đỏ sẫm)</option>
+        </select>
         <label style="display:inline-flex;gap:.3rem;align-items:center"><input type="checkbox" id="jhCoverage" onchange="jhShowFrame(jhCur, true)"> Tô vùng có dữ liệu tươi</label>
         <label>Lớp GIS phủ lên</label>
         <select id="jhOverlayLayer" onchange="jhDrawOverlay()" style="min-width:180px"></select>
@@ -176,7 +182,7 @@
       </div>
       <div class="jh-status" id="jhFrameInfo"></div>
       <div class="jh-chart" style="margin-top:.8rem"><canvas id="jhDayChart"></canvas></div>
-      <div class="jh-hint" style="margin-top:.3rem">Biểu đồ: tổng chiều dài đoạn ùn (km) theo từng vòng trong ngày — bấm vào biểu đồ để nhảy tới vòng đó. Khoảng trống = vòng không có dữ liệu (xem ghi chú bên dưới).</div>
+      <div class="jh-hint" style="margin-top:.3rem">Biểu đồ: chiều dài đoạn ùn (km) theo từng vòng trong ngày, chỉ gồm các mức đang chọn ở ô "Chỉ hiện từ mức" — bấm vào biểu đồ để nhảy tới vòng đó. Khoảng trống = vòng không có dữ liệu (xem ghi chú bên dưới).</div>
       <div class="jh-warn">Màu xanh = "không ùn" <b>chỉ khi ô bản đồ có dữ liệu tươi</b>. Vùng không có dữ liệu trực tiếp (nhà cung cấp không đo được) không phải là thông thoáng — bật "Tô vùng có dữ liệu tươi" để thấy vùng nào thực sự có dữ liệu ở vòng đó.</div>
     </div>
 
@@ -376,25 +382,44 @@ async function jhLoadDay() {
   sl.value = jhCur;
   await jhShowFrame(jhCur, true);
 }
+function jhReplayMin() { return parseInt(document.getElementById('jhReplayMin').value, 10) || 2; }
+const JH_REPLAY_NAME = { 2: 'tất cả mức (vàng · đỏ · đỏ sẫm)', 4: 'từ ùn tắc (đỏ · đỏ sẫm)', 5: 'chỉ ùn nghiêm trọng (đỏ sẫm)' };
+// Vạch đánh dấu vòng đang xem trên biểu đồ.
+const jhCurPlugin = { id: 'jhCur', afterDatasetsDraw(ch) {
+  const m = ch.getDatasetMeta(0).data[jhCur]; if (!m) return;
+  const { ctx, chartArea: a } = ch; ctx.save(); ctx.strokeStyle = '#ff00aa'; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.moveTo(m.x, a.top); ctx.lineTo(m.x, a.bottom); ctx.stroke(); ctx.restore();
+} };
 function jhRenderDayChart() {
   const ctx = document.getElementById('jhDayChart');
   if (jhDayChart) jhDayChart.destroy();
   const txt = cssVar('--text-muted', '#888'), grid = 'rgba(128,128,128,.2)';
+  const min = jhReplayMin();
+  const defs = [[2, 'Vàng (đông xe)', 'km2'], [4, 'Đỏ (ùn tắc)', 'km4'], [5, 'Đỏ sẫm (nghiêm trọng)', 'km5']].filter(d => d[0] >= min);
   jhDayChart = new Chart(ctx, {
     type: 'bar',
-    data: { labels: jhCycles.map(c => fmtHM(c.ts)), datasets: [{ label: 'Đoạn ùn (km)', data: jhCycles.map(c => c.jamKm), backgroundColor: jhCycles.map((c, i) => i === jhCur ? '#ff00aa' : '#e66a5a'), borderWidth: 0 }] },
+    data: { labels: jhCycles.map(c => fmtHM(c.ts)), datasets: defs.map(([st, name, key]) => ({ label: name, data: jhCycles.map(c => c[key] || 0), backgroundColor: JH_COLORS[st], borderWidth: 0, stack: 'k' })) },
     options: {
       responsive: true, maintainAspectRatio: false, animation: false,
-      plugins: { legend: { display: false }, tooltip: { callbacks: { label: c => `${fmtNum(c.parsed.y, 1)} km ùn · ${jhCycles[c.dataIndex].fresh} ô tươi` } } },
+      plugins: {
+        legend: { display: defs.length > 1, labels: { color: txt, boxWidth: 12, font: { size: 11 } } },
+        tooltip: { callbacks: {
+          label: c => `${c.dataset.label}: ${fmtNum(c.parsed.y, 1)} km`,
+          footer: items => defs.length > 1 ? `Tổng: ${fmtNum(items.reduce((a, i) => a + i.parsed.y, 0), 1)} km · ${jhCycles[items[0].dataIndex].fresh} ô tươi` : `${jhCycles[items[0].dataIndex].fresh} ô tươi`,
+        } },
+      },
       onClick: (_e, els) => { if (els.length) { jhStop(); jhSlide(els[0].index); } },
-      scales: { x: { ticks: { color: txt, maxTicksLimit: 24, font: { size: 10 } }, grid: { display: false } }, y: { beginAtZero: true, ticks: { color: txt, font: { size: 10 } }, grid: { color: grid } } },
+      scales: { x: { stacked: true, ticks: { color: txt, maxTicksLimit: 24, font: { size: 10 } }, grid: { display: false } },
+        y: { stacked: true, beginAtZero: true, title: { display: true, text: 'km', color: txt }, ticks: { color: txt, font: { size: 10 } }, grid: { color: grid } } },
     },
+    plugins: [jhCurPlugin],
   });
 }
-function jhMarkCurrentOnChart() {
-  if (!jhDayChart) return;
-  jhDayChart.data.datasets[0].backgroundColor = jhCycles.map((_c, i) => i === jhCur ? '#ff00aa' : '#e66a5a');
-  jhDayChart.update('none');
+function jhMarkCurrentOnChart() { if (jhDayChart) jhDayChart.draw(); }
+function jhReplayMinChange() {
+  try { localStorage.setItem('jh_replay_min', String(jhReplayMin())); } catch (_) { /* ignore */ }
+  jhRenderDayChart();
+  if (jhCycles.length) jhShowFrame(jhCur, true);
 }
 async function jhFetchFrame(ts, cov) {
   const key = ts + (cov ? 'c' : '');
@@ -416,10 +441,13 @@ async function jhShowFrame(idx, _force) {
   let fr;
   try { fr = await jhFetchFrame(c.ts, cov); } catch (e) { document.getElementById('jhFrameInfo').textContent = 'Lỗi tải khung hình: ' + e.message; return; }
   if (my !== jhShowFrame.seq || !fr) return;
-  jhSrc('jh-lines', fr.lines || JH_EMPTY);
+  const min = jhReplayMin();
+  const all = (fr.lines && fr.lines.features) || [];
+  jhSrc('jh-lines', { type: 'FeatureCollection', features: all.filter(f => (f.properties.s || 0) >= min) });
   jhSrc('jh-cov', cov ? (fr.coverage || JH_EMPTY) : JH_EMPTY);
+  const km = (min <= 2 ? fr.km2 || 0 : 0) + (min <= 4 ? fr.km4 || 0 : 0) + (fr.km5 || 0);
   document.getElementById('jhFrameInfo').textContent =
-    `Vòng ${fmtDT(fr.cycleTs)} · ${fmtNum(fr.freshTiles)} ô có dữ liệu tươi · tổng đoạn ùn ${fmtNum(fr.jamKm, 1)} km`;
+    `Vòng ${fmtDT(fr.cycleTs)} · ${fmtNum(fr.freshTiles)} ô có dữ liệu tươi · đoạn ùn ${JH_REPLAY_NAME[min]}: ${fmtNum(km, 1)} km`;
 }
 function jhSlide(v) { jhShowFrame(parseInt(v, 10)); }
 function jhStep(d) { jhStop(); const n = Math.min(jhCycles.length - 1, Math.max(0, jhCur + d)); jhShowFrame(n); }
@@ -626,6 +654,7 @@ function jhCloseDetail() {
   await initApp('thong_ke');
   jhDefaultDates();
   jhRenderHead();
+  try { const v = localStorage.getItem('jh_replay_min'); if (v && ['2', '4', '5'].includes(v)) document.getElementById('jhReplayMin').value = v; } catch (_) { /* ignore */ }
   await Promise.all([jhInitMap(), jhLoadLayers()]);
   await jhLoadOverview();
 })();

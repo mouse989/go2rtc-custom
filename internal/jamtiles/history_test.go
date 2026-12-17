@@ -273,6 +273,18 @@ func TestFrameAtRebuildsLinesFromCarriedGeometry(t *testing.T) {
 	if math.Abs(fr.JamKm*1000-1200) > 40 { // z15 tile ≈ 1.2 km wide
 		t.Errorf("jam km = %.3f", fr.JamKm)
 	}
+	if math.Abs(fr.Km4*1000-1200) > 40 || fr.Km2 != 0 || fr.Km5 != 0 {
+		t.Errorf("per-state km = %.3f/%.3f/%.3f, want only red ≈ 1.2", fr.Km2, fr.Km4, fr.Km5)
+	}
+	cs, err := listCycles(mustSegs(t, base), base.Add(-time.Hour).Unix(), base.Add(time.Hour).Unix())
+	if err != nil || len(cs) == 0 {
+		t.Fatalf("listCycles: %v %v", cs, err)
+	}
+	for _, c := range cs {
+		if c.Km2 != 0 || c.Km5 != 0 || c.Km4 < 0 { // fixture only ever has red lines (the cycle row's own jam_m is not filled by the fixture)
+			t.Errorf("cycle %d: km2/km4/km5 = %.4f/%.4f/%.4f", c.TS, c.Km2, c.Km4, c.Km5)
+		}
+	}
 	if _, err := frameAt(base.Add(-48*time.Hour), false); err == nil {
 		t.Error("a time with no data must error")
 	}
@@ -369,4 +381,14 @@ func TestRotationForcesFullFetchInTheNewFile(t *testing.T) {
 	if n := count(t, db, `SELECT COUNT(*) FROM obs WHERE chg = 1 AND geom IS NOT NULL`); n == 0 {
 		t.Error("new file has no full observations")
 	}
+}
+
+func mustSegs(t *testing.T, at time.Time) []*hseg {
+	t.Helper()
+	segs, _, err := openSegments(at.Add(-time.Hour), at.Add(time.Hour), 0)
+	if err != nil || len(segs) == 0 {
+		t.Fatalf("openSegments: %v", err)
+	}
+	t.Cleanup(func() { closeSegs(segs) })
+	return segs
 }

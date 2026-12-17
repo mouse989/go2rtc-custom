@@ -85,13 +85,19 @@ type CycleRec struct {
 	Empty  int     `json:"empty"`
 	Errors int     `json:"errors"`
 	JamKm  float64 `json:"jamKm"`
-	seg    *hseg
-	id     int64
+	// Km2/Km4/Km5: km of road at each jam state (2 vàng, 4 đỏ, 5 đỏ sẫm) among the tiles
+	// with live data this cycle — lets the page chart "only ≥ state X" without loading frames.
+	Km2 float64 `json:"km2"`
+	Km4 float64 `json:"km4"`
+	Km5 float64 `json:"km5"`
+	seg *hseg
+	id  int64
 }
 
 func listCycles(segs []*hseg, fromU, toU int64) ([]CycleRec, error) {
 	var out []CycleRec
 	for _, s := range segs {
+		first := len(out)
 		rows, err := s.db.Query(`SELECT id, ts, fresh, stale, empty, errs, jam_m FROM cycle WHERE ts BETWEEN ? AND ? ORDER BY ts`, fromU, toU)
 		if err != nil {
 			return nil, err
@@ -107,9 +113,46 @@ func listCycles(segs []*hseg, fromU, toU int64) ([]CycleRec, error) {
 			out = append(out, c)
 		}
 		rows.Close()
+		if err := fillStateKm(s, out[first:]); err != nil {
+			return nil, err
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].TS < out[j].TS })
 	return out, nil
+}
+
+// fillStateKm sums obs.l2/l4/l5 per cycle (one grouped scan over the cycle-id range).
+func fillStateKm(s *hseg, cs []CycleRec) error {
+	if len(cs) == 0 {
+		return nil
+	}
+	lo, hi := cs[0].id, cs[0].id
+	idx := make(map[int64]int, len(cs))
+	for i, c := range cs {
+		idx[c.id] = i
+		if c.id < lo {
+			lo = c.id
+		}
+		if c.id > hi {
+			hi = c.id
+		}
+	}
+	rows, err := s.db.Query(`SELECT cycle_id, SUM(l2), SUM(l4), SUM(l5) FROM obs WHERE cycle_id BETWEEN ? AND ? GROUP BY cycle_id`, lo, hi)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var a, b, c float64
+		if err := rows.Scan(&id, &a, &b, &c); err != nil {
+			return err
+		}
+		if i, ok := idx[id]; ok {
+			cs[i].Km2, cs[i].Km4, cs[i].Km5 = a/1000, b/1000, c/1000
+		}
+	}
+	return rows.Err()
 }
 
 // DayInfo is one calendar day (Vietnam time) with stored cycles.
@@ -230,6 +273,9 @@ type Frame struct {
 	CycleTS    int64         `json:"cycleTs"`
 	FreshTiles int           `json:"freshTiles"`
 	JamKm      float64       `json:"jamKm"`
+	Km2        float64       `json:"km2"`
+	Km4        float64       `json:"km4"`
+	Km5        float64       `json:"km5"`
 	Lines      geoCollection `json:"lines"`    // one MultiLineString per (tile, state); properties.s = 2|4|5
 	Coverage   geoCollection `json:"coverage"` // rectangles of the tiles that had live data (optional)
 }
@@ -278,6 +324,9 @@ func frameAt(ts time.Time, withCoverage bool) (*Frame, error) {
 		_ = walkTile([]*hseg{cy.seg}, t.X, t.Y, cy.TS, cy.TS, func(o tileObs) {
 			pieces = o.Pieces
 			jamM += o.L2 + o.L4 + o.L5
+			fr.Km2 += o.L2 / 1000
+			fr.Km4 += o.L4 / 1000
+			fr.Km5 += o.L5 / 1000
 		})
 		byState := map[int][][][2]float64{}
 		for _, pc := range pieces {
