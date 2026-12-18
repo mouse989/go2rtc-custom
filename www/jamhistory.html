@@ -241,6 +241,11 @@
     <div class="jh-section">
       <h3>🗺 Bản đồ</h3>
       <div class="jh-row">
+        <label style="display:inline-flex;gap:.3rem;align-items:center;color:var(--text)" title="Bật/tắt vẽ đường viền, điểm, vùng của lớp GIS đang lọc/thống kê (và đối tượng đang chọn)"><input type="checkbox" id="jhVisGis" checked onchange="jhApplyVis()"> Vẽ lớp GIS</label>
+        <label style="display:inline-flex;gap:.3rem;align-items:center;color:var(--text)" title="Bật/tắt vẽ các đoạn ùn (khung hình đang xem lại, hoặc các đoạn ùn ghi nhận trong đối tượng GIS đang chọn)"><input type="checkbox" id="jhVisTraffic" checked onchange="jhApplyVis()"> Vẽ lớp traffic (đoạn ùn)</label>
+        <span class="jh-status">Tắt GIS để thấy rõ các đoạn ùn nằm sát đường viền GIS.</span>
+      </div>
+      <div class="jh-row">
         <button class="btn btn-secondary btn-sm" id="jhMeasBtn" onclick="jhMeasToggle()" title="Bấm lần lượt các điểm trên bản đồ để đo khoảng cách (Esc để thoát)">📏 Đo khoảng cách</button>
         <button class="btn btn-secondary btn-sm" id="jhMeasUndo" onclick="jhMeasUndo()" style="display:none">↶ Bỏ điểm cuối</button>
         <button class="btn btn-secondary btn-sm" id="jhMeasClear" onclick="jhMeasClear()" style="display:none">✕ Xoá phép đo</button>
@@ -317,6 +322,17 @@ const fmtNum = (v, d = 0) => Number(v || 0).toLocaleString('vi-VN', { maximumFra
 const dayStartUnix = s => Math.floor(new Date(s + 'T00:00:00+07:00').getTime() / 1000);
 
 function cssVar(name, fb) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim() || fb; }
+
+// ── Bật/tắt lớp GIS / lớp traffic trên bản đồ ────────────────────────
+const JH_GIS_LAYERS = ['jh-gis-fill', 'jh-gis-line', 'jh-gis-pt', 'jh-sel-fill', 'jh-sel-line', 'jh-sel-pt'];
+const JH_TRAFFIC_LAYERS = ['jh-lines', 'jh-hot-line'];
+function jhApplyVis() {
+  const gis = document.getElementById('jhVisGis').checked, tr = document.getElementById('jhVisTraffic').checked;
+  try { localStorage.setItem('jh_vis', (gis ? '1' : '0') + (tr ? '1' : '0')); } catch (_) { /* ignore */ }
+  if (!jhMapReady) return;
+  JH_GIS_LAYERS.forEach(id => jhMap.setLayoutProperty(id, 'visibility', gis ? 'visible' : 'none'));
+  JH_TRAFFIC_LAYERS.forEach(id => jhMap.setLayoutProperty(id, 'visibility', tr ? 'visible' : 'none'));
+}
 
 // ── Đo khoảng cách thủ công ───────────────────────────────────────────
 const jhMeas = { on: false, pts: [], markers: [] };
@@ -431,6 +447,7 @@ async function jhInitMap() {
     jhMap.addLayer({ id: 'jh-meas-pt', type: 'circle', source: 'jh-meas', filter: ['==', ['geometry-type'], 'Point'], paint: { 'circle-color': '#fff', 'circle-radius': 5, 'circle-stroke-color': '#00bcd4', 'circle-stroke-width': 2.5 } });
     jhMap.on('click', e => { if (jhMeas.on) jhMeasAdd(e.lngLat.lng, e.lngLat.lat); });
     jhMapReady = true;
+    jhApplyVis();
   } catch (e) {
     document.getElementById('jhMap').textContent = 'Không khởi tạo được bản đồ: ' + e.message;
   }
@@ -810,6 +827,7 @@ function jhCloseDetail() {
   await initApp('thong_ke');
   jhDefaultDates();
   jhRenderHead();
+  try { const v = localStorage.getItem('jh_vis'); if (v && /^[01]{2}$/.test(v)) { document.getElementById('jhVisGis').checked = v[0] === '1'; document.getElementById('jhVisTraffic').checked = v[1] === '1'; } } catch (_) { /* ignore */ }
   try { const v = localStorage.getItem('jh_replay_min'); if (v && ['2', '4', '5'].includes(v)) document.getElementById('jhReplayMin').value = v; } catch (_) { /* ignore */ }
   await Promise.all([jhInitMap(), jhLoadLayers()]);
   await jhLoadOverview();
