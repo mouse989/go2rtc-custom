@@ -13,6 +13,7 @@ import (
 	"github.com/AlexxIT/go2rtc/internal/app"
 	"github.com/AlexxIT/go2rtc/internal/auth"
 	"github.com/AlexxIT/go2rtc/internal/bubble"
+	"github.com/AlexxIT/go2rtc/internal/buildings3d"
 	"github.com/AlexxIT/go2rtc/internal/counting"
 	"github.com/AlexxIT/go2rtc/internal/dashboard"
 	"github.com/AlexxIT/go2rtc/internal/debug"
@@ -146,6 +147,7 @@ func main() {
 		{"trafficflow", trafficflow.Init},
 		{"openapi", openapi.Init},
 		{"jamtiles", jamtiles.Init},
+		{"buildings3d", buildings3d.Init},
 		{"trafficinsight", trafficinsight.Init},
 		{"gis", gis.Init},
 		{"aianalyze", aianalyze.Init},
