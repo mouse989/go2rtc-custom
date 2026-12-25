@@ -1410,6 +1410,7 @@ body.sb-collapsed           { --map-left:0; }
 <script type="module" src="video-stream.js"></script>
 <script src="app.js"></script>
 <script src="ptz-control.js"></script>
+<script src="map3d.js"></script>
 <script src="ai-analyze-hud.js"></script>
 <div class="gis-edit-ctx" id="gisEditCtxMenu"><button type="button" id="gisEditCtxAddBtn">➕ Thêm điểm giữa</button></div>
 <script>
@@ -1868,7 +1869,16 @@ function rebuildMapLayers() {
 // so it blends in. minzoom is intentionally NOT matched to theirs (17) —
 // this system wants buildings visible further out; see the minzoom line.
 function _ensure3DBuildingsLayer() {
-  if (!map || map.getLayer(MAP_3D_BUILDINGS_LAYER)) return;
+  if (!map) return;
+  // The real-height dataset (map3d.js) draws the buildings. The old VietMap-tile layer below is
+  // only the fallback for when no dataset is installed (two extrusions of the same footprints
+  // would z-fight), so it is hidden as soon as the dataset is in use.
+  Map3D.setEnabled(_map3DMode).then(() => {
+    if (map.getLayer(MAP_3D_BUILDINGS_LAYER)) {
+      map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode && !Map3D.usingDataset ? 'visible' : 'none');
+    }
+  });
+  if (map.getLayer(MAP_3D_BUILDINGS_LAYER)) return;
   try {
     const sources = map.getStyle().sources || {};
     const vectorSourceId = Object.keys(sources).find(id => sources[id].type === 'vector');
@@ -1938,6 +1948,7 @@ async function initMap(apiKey) {
   });
 
   map.addControl(new vietmapgl.NavigationControl(), 'top-left');
+  Map3D.attach(map, { getStyle: () => _currentStyle });
   map.addControl(new vietmapgl.ScaleControl({ unit:'metric' }), 'bottom-right');
   map.addControl(new vietmapgl.AttributionControl({ compact:true }), 'bottom-right');
 
@@ -3201,7 +3212,7 @@ document.getElementById('btn3D').addEventListener('click', function() {
     map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 500 });
     _ensure3DBuildingsLayer(); // no-op if already added
     if (map.getLayer(MAP_3D_BUILDINGS_LAYER)) {
-      map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode ? 'visible' : 'none');
+      map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode && !Map3D.usingDataset ? 'visible' : 'none');
     }
   }
 });

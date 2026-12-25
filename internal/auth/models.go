@@ -149,10 +149,10 @@ type User struct {
 	// requireViewer — both buttons share that same published model.
 	AllowAIWatch bool `json:"allow_ai_watch"`
 	// AllowMap3D gates map.html's "🧊 3D" toggle — tilts the camera (pitch)
-	// and shows a 3D building-extrusion layer rendered client-side from the
-	// same VietMap vector tiles the base map already fetches (no separate
-	// API/endpoint involved, unlike AllowTrafficLive/AllowMapAIEvents above —
-	// purely a map-rendering mode, so there's nothing to gate server-side).
+	// and shows 3D buildings: real-height footprints served by
+	// internal/buildings3d (/api/buildings3d/status|tile, gated by this flag
+	// in userCanAccessPath and again in the handlers), falling back to an
+	// extrusion of the base map's own vector tiles when no dataset is installed.
 	AllowMap3D bool `json:"allow_map_3d"`
 	// AllowMapTrafficFlow gates map.html's Hawkwise traffic-flow layer —
 	// points for admin-mapped Sensor records (internal/trafficflow) showing

@@ -19,8 +19,11 @@ import (
 
 // Box is a bounding box [west, south, east, north] in degrees.
 type Box struct {
-	Name                     string
-	West, South, East, North float64
+	Name  string  `json:"name"`
+	West  float64 `json:"west"`
+	South float64 `json:"south"`
+	East  float64 `json:"east"`
+	North float64 `json:"north"`
 }
 
 // Config lives in buildings3d.json next to the main config.
