@@ -744,6 +744,9 @@ body.sb-collapsed           { --map-left:0; }
 
 <!-- ── Map ──────────────────────────────────────────────────── -->
 <div id="map"></div>
+<div id="cars3dNotice" style="display:none;position:fixed;left:calc(var(--map-left, 0px) + 12px);bottom:34px;z-index:5;max-width:340px;padding:.35rem .6rem;border-radius:8px;background:rgba(17,24,39,.82);color:#fff;font-size:.72rem;line-height:1.4;pointer-events:none">
+  ⚠ Xe 3D chỉ là <b>minh hoạ mô phỏng</b> theo mức ùn của từng đoạn đường — số lượng và vị trí xe <b>không phải xe thật</b>.
+</div>
 
 <!-- ── No API key message ────────────────────────────────────── -->
 <div id="mapNoKey" style="display:none">
@@ -857,6 +860,8 @@ body.sb-collapsed           { --map-left:0; }
            own vector tiles — purely a rendering mode, independent of every other
            layer/tool above (left on while e.g. Traffic/AI Event are also on). -->
       <button class="map-btn" id="btn3D" style="display:none" title="Bật/tắt chế độ xem 3D (nghiêng camera + hiển thị khối nhà)">🧊 3D</button>
+      <!-- Simulated 3D vehicles on the live-traffic lines (needs 🧊 3D + the live traffic source). -->
+      <button class="map-btn" id="btn3DCars" style="display:none" title="Xe 3D MÔ PHỎNG theo mức ùn của tile Live Traffic (minh hoạ — không phải xe thật). Tự bật 🧊 3D và 🚦 Traffic (nguồn tối ưu).">🚗 Xe 3D</button>
       <!-- Map style toggle (single button, shows current mode) -->
       <button class="map-btn" id="btnStyleToggle" title="Toggle Light / Dark map">☀ Light</button>
     </div>
@@ -1411,6 +1416,7 @@ body.sb-collapsed           { --map-left:0; }
 <script src="app.js"></script>
 <script src="ptz-control.js"></script>
 <script src="map3d.js"></script>
+<script src="map3d-cars.js"></script>
 <script src="ai-analyze-hud.js"></script>
 <div class="gis-edit-ctx" id="gisEditCtxMenu"><button type="button" id="gisEditCtxAddBtn">➕ Thêm điểm giữa</button></div>
 <script>
@@ -1852,6 +1858,7 @@ function rebuildMapLayers() {
   // custom layer gets rebuilt, so keep this with the rest rather than
   // splitting the "was 3D on" check into its own listener.
   _ensure3DBuildingsLayer();
+  Map3DCars.restore();
   map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 0 });
 }
 
@@ -1949,6 +1956,9 @@ async function initMap(apiKey) {
 
   map.addControl(new vietmapgl.NavigationControl(), 'top-left');
   Map3D.attach(map, { getStyle: () => _currentStyle });
+  Map3DCars.attach(map, { getFeatures: _liveTrafficFeatures, getStyle: () => _currentStyle });
+  // new/refreshed live-traffic tiles → rebuild the vehicles of the pieces whose level changed
+  map.on('sourcedata', e => { if (_cars3DOn && e.sourceId === LIVE_TRAFFIC_SRC && e.isSourceLoaded) Map3DCars.refresh(); });
   map.addControl(new vietmapgl.ScaleControl({ unit:'metric' }), 'bottom-right');
   map.addControl(new vietmapgl.AttributionControl({ compact:true }), 'bottom-right');
 
@@ -3042,6 +3052,7 @@ async function toggleTraffic() {
     _trafficSourceIds.forEach(id => { try { map.removeSource(id); } catch(_){} });
     _trafficLayerIds = []; _trafficSourceIds = []; _trafficTileTemplates = {};
     _trafficOn = false;
+    if (_cars3DOn) _set3DCars(false);
     document.getElementById('btnTraffic').classList.remove('active');
     return;
   }
@@ -3208,6 +3219,7 @@ document.getElementById('btn3D').addEventListener('click', function() {
   _map3DMode = !_map3DMode;
   this.classList.toggle('active', _map3DMode);
   localStorage.setItem('map_3d_mode', _map3DMode ? '1' : '0');
+  if (!_map3DMode && _cars3DOn) _set3DCars(false);
   if (map) {
     map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 500 });
     _ensure3DBuildingsLayer(); // no-op if already added
@@ -3215,6 +3227,40 @@ document.getElementById('btn3D').addEventListener('click', function() {
       map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode && !Map3D.usingDataset ? 'visible' : 'none');
     }
   }
+});
+
+// ── 🚗 Xe 3D (simulated vehicles on the live-traffic tile lines) ──
+let _cars3DOn = false;
+const LIVE_TRAFFIC_SRC = 'vml-traffic-live';
+function _liveTrafficFeatures() {
+  try {
+    if (!map || !map.getSource(LIVE_TRAFFIC_SRC)) return [];
+    return map.querySourceFeatures(LIVE_TRAFFIC_SRC, { sourceLayer: 'jam' });
+  } catch (_) { return []; }
+}
+function _set3DCars(on) {
+  _cars3DOn = !!on;
+  localStorage.setItem('map_3d_cars', on ? '1' : '0');
+  document.getElementById('btn3DCars').classList.toggle('active', _cars3DOn);
+  document.getElementById('cars3dNotice').style.display = _cars3DOn ? '' : 'none';
+  Map3DCars.setEnabled(_cars3DOn);
+}
+document.getElementById('btn3DCars').addEventListener('click', async function() {
+  if (_cars3DOn) { _set3DCars(false); return; }
+  if (!canUseTrafficLive()) { alert('Cần quyền "Live Traffic" để dùng xe 3D.'); return; }
+  this.disabled = true;
+  try {
+    if (!_map3DMode) document.getElementById('btn3D').click();             // 3D view first
+    if (_trafficSource !== 'live') {                                        // the tile source that has the levels
+      const wasOn = _trafficOn;
+      setTrafficSource('live');                                             // when on, this reloads it asynchronously
+      for (let i = 0; wasOn && !_trafficOn && i < 80; i++) await new Promise(r => setTimeout(r, 100));
+    }
+    if (!_trafficOn) await toggleTraffic();
+    if (!_trafficOn || !map.getSource(LIVE_TRAFFIC_SRC)) { alert('Chưa bật được lớp Traffic (nguồn tối ưu) — kiểm tra API key VietMap Live.'); return; }
+    if (map.getZoom() < 15) map.easeTo({ zoom: 16, duration: 600 });        // vehicles only show from zoom 15
+    _set3DCars(true);
+  } finally { this.disabled = false; }
 });
 
 document.getElementById('btnEdit').addEventListener('click', async function() {
@@ -6548,6 +6594,7 @@ document.getElementById('btnMobileNav').addEventListener('click', () => {
   }
   if (canMap3D()) {
     document.getElementById('btn3D').style.display = '';
+    if (canUseTrafficLive()) document.getElementById('btn3DCars').style.display = '';
     document.getElementById('btn3D').classList.toggle('active', _map3DMode);
   } else {
     _map3DMode = false; // ignore a stale localStorage flag if permission was revoked

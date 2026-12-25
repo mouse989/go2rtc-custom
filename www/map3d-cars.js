@@ -1,0 +1,377 @@
+// map3d-cars.js — simulated 3D vehicles on the live-traffic lines (🚗 button of the 🧊 3D mode).
+//
+// IMPORTANT: this is an ILLUSTRATION driven by the jam level of each road piece (1 free … 5 standstill).
+// The number, position and speed of the vehicles are invented from the level — they are NOT counted
+// vehicles. map.html shows a permanent notice while it is on.
+//
+//   Map3DCars.attach(map, { getFeatures, getStyle })   once after the map exists
+//        getFeatures() → GeoJSON line features of the live traffic tiles, properties {right,left}
+//   Map3DCars.setEnabled(bool)        turn on/off (also re-adds the layer after a style reload)
+//   Map3DCars.refresh()               traffic data changed (new tiles / 60 s refresh) or the view moved
+//
+// One WebGL2 draw call (instanced boxes) in a MapLibre custom layer; ≤ 24 000 boxes.
+(function (global) {
+  'use strict';
+
+  const LAYER = 'm3d-cars';
+  const MAX_BOX = 24000;
+  const FLOATS = 11;              // x y z yaw | sx sy sz emissive | r g b
+  const MIN_ZOOM = 15;
+  const MAX_FRAME_DT = 0.1;
+
+  // Doc §4.2 levels. speed in m/s; per-lane/direction densities per 100 m.
+  const SPEC = {
+    1: { bikes: 1.5, cars: 0.8, buses: 0.15, speed: [10.5, 14.5], gap: 14.0, brake: 0.0, stopGo: 0.0, weave: 0.15 },
+    2: { bikes: 3.2, cars: 1.8, buses: 0.25, speed: [7.8, 10.5], gap: 9.0, brake: 0.0, stopGo: 0.0, weave: 0.25 },
+    3: { bikes: 6.0, cars: 3.6, buses: 0.35, speed: [4.4, 6.7], gap: 5.5, brake: 0.35, stopGo: 0.15, weave: 0.45 },
+    4: { bikes: 10.5, cars: 6.5, buses: 0.45, speed: [1.7, 3.3], gap: 2.6, brake: 1.25, stopGo: 0.48, weave: 0.65 },
+    5: { bikes: 16.0, cars: 10.0, buses: 0.55, speed: [0.2, 1.2], gap: 1.2, brake: 1.9, stopGo: 0.78, weave: 0.9 },
+  };
+  // VietMap live-traffic states 1/2/4/5 (3 is unused) → the 5 levels. 2 = yellow = "đông đúc".
+  function levelOf(state) { return state === 1 ? 1 : state === 2 ? 3 : state === 4 ? 4 : state === 5 ? 5 : 1; }
+
+  const CAR_COLORS = [[.93, .93, .95], [.15, .15, .17], [.7, .1, .1], [.15, .3, .6], [.55, .56, .6], [.85, .82, .7], [.1, .4, .25]];
+  const BIKE_COLORS = [[.12, .12, .14], [.7, .1, .1], [.15, .3, .6], [.85, .85, .88], [.9, .55, .1]];
+  const BUS_COLORS = [[.1, .45, .8], [.1, .6, .3], [.9, .55, .1]];
+
+  const S = {
+    map: null, opts: null, enabled: false, layerAdded: false,
+    origin: null,           // {lng, lat, kx, ky, merc, scale}
+    lanes: new Map(),       // key → lane
+    gl: null, prog: null, vao: null, instBuf: null, cubeBuf: null, loc: {},
+    inst: new Float32Array(MAX_BOX * FLOATS), count: 0,
+    last: 0, simT: 0, rng: 1, density: 1, bikesOn: true, timer: null, stats: { lanes: 0, vehicles: 0, boxes: 0 },
+  };
+
+  function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+  function hash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return h >>> 0; }
+
+  // ── geometry helpers ────────────────────────────────────────────────
+
+  function setOrigin() {
+    const c = S.map.getCenter();
+    const ml = global.maplibregl || global.vietmapgl;
+    const merc = ml.MercatorCoordinate.fromLngLat([c.lng, c.lat], 0);
+    S.origin = { lng: c.lng, lat: c.lat, kx: 111320 * Math.cos(c.lat * Math.PI / 180), ky: 110574, merc, scale: merc.meterInMercatorCoordinateUnits() };
+  }
+  // local metres: x east, y up, z south
+  function toLocal(lng, lat) { const o = S.origin; return [(lng - o.lng) * o.kx, (o.lat - lat) * o.ky]; }
+
+  function focusRadiusM(zoom) { return Math.min(2600, Math.max(450, 650 * Math.pow(2, 16 - zoom))); }
+
+  function pathOf(coords) {
+    const pts = coords.map(c => toLocal(c[0], c[1]));
+    const cum = [0];
+    for (let i = 1; i < pts.length; i++) cum.push(cum[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
+    return { pts, cum, len: cum[cum.length - 1] };
+  }
+
+  // position + unit direction at distance s along the path
+  function at(path, s, out) {
+    const { pts, cum } = path;
+    let lo = 0, hi = cum.length - 1;
+    while (hi - lo > 1) { const m = (lo + hi) >> 1; if (cum[m] <= s) lo = m; else hi = m; }
+    const seg = cum[hi] - cum[lo] || 1e-6, u = (s - cum[lo]) / seg;
+    out.x = pts[lo][0] + (pts[hi][0] - pts[lo][0]) * u;
+    out.z = pts[lo][1] + (pts[hi][1] - pts[lo][1]) * u;
+    out.ux = (pts[hi][0] - pts[lo][0]) / seg;
+    out.uz = (pts[hi][1] - pts[lo][1]) / seg;
+  }
+
+  // ── lanes (one per road piece × direction) ──────────────────────────
+
+  function buildLane(path, dir, state, seed) {
+    const level = levelOf(state), sp = SPEC[level], rng = mulberry32(seed);
+    const len = path.len;
+    if (len < 6) return null;
+    const lanesPerDir = 2;
+    const agents = [];
+    const base = sp.speed[0] + rng() * (sp.speed[1] - sp.speed[0]);
+    const dens = S.density;
+    const addRing = (kind, count, length, laneOff, speedMul) => {
+      const fit = Math.max(1, Math.floor(len / (length + sp.gap * (kind === 'bike' ? 0.55 : 1))));
+      const n = Math.min(fit, Math.max(0, Math.round(count * dens)));
+      if (!n) return;
+      const step = len / n;
+      const ring = [];
+      for (let i = 0; i < n; i++) {
+        ring.push({
+          kind, d: (i + 0.25 + rng() * 0.4) * step, len: length, gap: sp.gap * (kind === 'bike' ? 0.55 : 1), lane: laneOff, v: base * speedMul * (0.92 + rng() * 0.16),
+          off: laneOff + (rng() - 0.5) * sp.weave * (kind === 'bike' ? 1 : 0.3), color: pick(kind, rng),
+        });
+      }
+      agents.push(ring);
+    };
+    const len100 = len / 100;
+    for (let l = 0; l < lanesPerDir; l++) addRing('car', len100 * sp.cars, 4.4, 1.4 + l * 2.8, 1);
+    if (S.bikesOn) addRing('bike', len100 * sp.bikes, 1.9, lanesPerDir * 2.6 + 1.3, 1.05);
+    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, 1.4, 0.9);
+    return { path, dir, level, sp, rings: agents, len, phase: rng() * 6, seed };
+  }
+  function pick(kind, rng) { const a = kind === 'car' ? CAR_COLORS : kind === 'bike' ? BIKE_COLORS : BUS_COLORS; return a[Math.floor(rng() * a.length)]; }
+
+  // ── data → lanes (incremental: untouched pieces keep their vehicles) ─
+
+  function rebuildLanes() {
+    const map = S.map;
+    if (!map || !S.enabled) return;
+    if (map.getZoom() < MIN_ZOOM) { S.lanes.clear(); return; }
+    if (!S.origin || Math.hypot(...toLocal(map.getCenter().lng, map.getCenter().lat)) > 2500) { S.lanes.clear(); setOrigin(); }
+    const R = focusRadiusM(map.getZoom());
+    const feats = (S.opts.getFeatures && S.opts.getFeatures()) || [];
+    const wanted = new Map();
+    for (const f of feats) {
+      const g = f.geometry; if (!g) continue;
+      const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+      const right = +f.properties.right || 0, left = f.properties.left == null ? right : (+f.properties.left || 0);
+      for (const ln of lines) {
+        if (ln.length < 2) continue;
+        const c0 = toLocal(ln[0][0], ln[0][1]);
+        const mid = toLocal(ln[ln.length >> 1][0], ln[ln.length >> 1][1]);
+        const [cx, cz] = toLocal(map.getCenter().lng, map.getCenter().lat);
+        if (Math.hypot(mid[0] - cx, mid[1] - cz) > R && Math.hypot(c0[0] - cx, c0[1] - cz) > R) continue;
+        const k0 = ln[0], k1 = ln[ln.length - 1];
+        const base = `${k0[0].toFixed(5)},${k0[1].toFixed(5)}>${k1[0].toFixed(5)},${k1[1].toFixed(5)}:${ln.length}`;
+        for (const [dir, state] of [[1, right], [-1, left]]) {
+          const key = `${base}|${dir}|${state}|${S.density}|${S.bikesOn ? 1 : 0}`;
+          if (!wanted.has(key)) wanted.set(key, { ln, dir, state });
+        }
+      }
+    }
+    for (const k of [...S.lanes.keys()]) if (!wanted.has(k)) S.lanes.delete(k);
+    let budget = MAX_BOX;
+    for (const l of S.lanes.values()) budget -= countBoxes(l);
+    // heavier jam levels get vehicles first (doc §4.4)
+    const todo = [...wanted.entries()].filter(([k]) => !S.lanes.has(k)).sort((a, b) => levelOf(b[1].state) - levelOf(a[1].state));
+    for (const [k, w] of todo) {
+      if (budget <= 0) break;
+      const lane = buildLane(pathOf(w.ln), w.dir, w.state, hash(k));
+      if (!lane) continue;
+      const nb = countBoxes(lane);
+      if (nb > budget) continue;
+      budget -= nb;
+      S.lanes.set(k, lane);
+    }
+    S.stats.lanes = S.lanes.size;
+  }
+  function countBoxes(l) { let n = 0; for (const r of l.rings) for (const a of r) n += a.kind === 'car' ? 4 : 2; return n; }
+
+  // ── simulation + instance packing ───────────────────────────────────
+
+  const tmp = { x: 0, z: 0, ux: 0, uz: 0 };
+
+  function step(dt) {
+    S.simT += dt;
+    const t = S.simT;
+    let n = 0, vehicles = 0;
+    const I = S.inst;
+    const push = (x, y, z, yaw, sx, sy, sz, em, c) => {
+      if (n >= MAX_BOX) return;
+      const o = n * FLOATS;
+      I[o] = x; I[o + 1] = y; I[o + 2] = z; I[o + 3] = yaw; I[o + 4] = sx; I[o + 5] = sy; I[o + 6] = sz; I[o + 7] = em; I[o + 8] = c[0]; I[o + 9] = c[1]; I[o + 10] = c[2];
+      n++;
+    };
+    const RED = [1, 0.12, 0.12], HEAD = [1, 0.96, 0.65], GLASS = [0.2, 0.28, 0.36], SKIN = [0.92, 0.75, 0.6];
+    for (const lane of S.lanes.values()) {
+      const { path, dir, sp, len } = lane;
+      for (const ring of lane.rings) {
+        const m = ring.length;
+        for (let i = 0; i < m; i++) {
+          const a = ring[i];
+          // stop-and-go wave travelling along the piece (doc §4.3)
+          let mf = 1;
+          if (sp.stopGo > 0) {
+            const ph = (t * 0.55 + a.d * 0.025 + lane.phase) % 6;
+            if (ph < 6 * sp.stopGo) mf = lane.level === 5 ? 0.06 : 0.18;
+          }
+          let nd = a.d + a.v * mf * dt;
+          const lead = ring[(i + 1) % m];
+          const leadD = i + 1 < m ? lead.d : lead.d + len;
+          const minSp = (a.len + lead.len) / 2 + a.gap;
+          if (m > 1 && leadD - nd < minSp) nd = Math.max(a.d, leadD - minSp);   // car following: never overlap, never reverse
+          a.d = nd;
+          a.mf = mf;
+        }
+        // keep the numbers small
+        if (ring[0].d > len) for (const a of ring) a.d -= len;
+        for (const a of ring) {
+          let s = ((a.d % len) + len) % len;
+          if (dir < 0) s = len - s;
+          at(path, s, tmp);
+          const ux = tmp.ux * dir, uz = tmp.uz * dir;
+          const rx = -uz, rz = ux;                       // right-hand side of travel
+          const px = tmp.x + rx * a.off, pz = tmp.z + rz * a.off;
+          const yaw = Math.atan2(-uz, ux);
+          const brake = a.mf < 0.35 ? Math.max(sp.brake, 1.4) : sp.brake;
+          vehicles++;
+          if (a.kind === 'car') {
+            push(px, 0.25, pz, yaw, 4.4, 0.75, 1.8, 0, a.color);
+            push(px - ux * 0.3, 1.0, pz - uz * 0.3, yaw, 2.3, 0.62, 1.6, 0, GLASS);
+            push(px + ux * 2.2, 0.6, pz + uz * 2.2, yaw, 0.12, 0.2, 1.5, 0.14, HEAD);
+            if (brake > 0.05) push(px - ux * 2.2, 0.62, pz - uz * 2.2, yaw, 0.12, 0.22, 1.5, brake, RED);
+            else push(px - ux * 2.2, 0.62, pz - uz * 2.2, yaw, 0.12, 0.22, 1.5, 0, [0.35, 0.05, 0.05]);
+          } else if (a.kind === 'bike') {
+            push(px, 0.3, pz, yaw, 1.9, 0.7, 0.45, brake > 0.3 ? 0.3 : 0, a.color);
+            push(px - ux * 0.1, 0.95, pz - uz * 0.1, yaw, 0.5, 0.75, 0.5, 0, SKIN);
+          } else {
+            push(px, 0.35, pz, yaw, 10.5, 2.6, 2.5, 0, a.color);
+            push(px - ux * 1.5, 2.95, pz - uz * 1.5, yaw, 3.2, 0.4, 1.8, 0, [0.85, 0.87, 0.9]);
+            if (brake > 0.05) push(px - ux * 5.3, 0.9, pz - uz * 5.3, yaw, 0.12, 0.3, 2.2, brake, RED);
+          }
+        }
+      }
+    }
+    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n;
+  }
+
+  // ── WebGL ───────────────────────────────────────────────────────────
+
+  const VS = `#version 300 es
+precision highp float;
+layout(location=0) in vec3 a_pos;
+layout(location=1) in vec3 a_normal;
+layout(location=2) in vec4 a_instPosYaw;
+layout(location=3) in vec4 a_instScaleEm;
+layout(location=4) in vec3 a_instColor;
+uniform mat4 u_mvp;
+out vec3 v_normal; out vec3 v_color; out float v_emissive;
+void main() {
+  float c = cos(a_instPosYaw.w), s = sin(a_instPosYaw.w);
+  vec3 sc = a_pos * a_instScaleEm.xyz;
+  vec3 rot = vec3(sc.x * c + sc.z * s, sc.y, -sc.x * s + sc.z * c);
+  gl_Position = u_mvp * vec4(rot + a_instPosYaw.xyz, 1.0);
+  v_normal = normalize(vec3(a_normal.x * c + a_normal.z * s, a_normal.y, -a_normal.x * s + a_normal.z * c));
+  v_color = a_instColor; v_emissive = a_instScaleEm.w;
+}`;
+  const FS = `#version 300 es
+precision mediump float;
+in vec3 v_normal; in vec3 v_color; in float v_emissive;
+uniform vec3 u_sunDir, u_sunColor, u_skyColor, u_groundColor;
+uniform float u_ambient;
+out vec4 fragColor;
+void main() {
+  vec3 n = normalize(v_normal);
+  float ndotl = max(dot(n, normalize(u_sunDir)), 0.0);
+  vec3 hemi = mix(u_groundColor, u_skyColor, n.y * 0.5 + 0.5);
+  vec3 lit = v_color * (u_ambient + hemi * 0.48 + u_sunColor * ndotl * 0.92);
+  fragColor = vec4(clamp(lit + v_color * v_emissive, 0.0, 1.0), 1.0);
+}`;
+
+  function unitCube() {
+    // x,z in [-0.5,0.5], y in [0,1]; 36 vertices, pos+normal
+    const f = [];
+    const face = (n, a, b, c, d) => { for (const p of [a, b, c, a, c, d]) f.push(...p, ...n); };
+    const x0 = -.5, x1 = .5, z0 = -.5, z1 = .5, y0 = 0, y1 = 1;
+    face([0, 1, 0], [x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]);
+    face([0, -1, 0], [x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]);
+    face([1, 0, 0], [x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]);
+    face([-1, 0, 0], [x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]);
+    face([0, 0, 1], [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1]);
+    face([0, 0, -1], [x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]);
+    return new Float32Array(f);
+  }
+
+  function compile(gl, type, src) {
+    const sh = gl.createShader(type); gl.shaderSource(sh, src); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error('shader: ' + gl.getShaderInfoLog(sh));
+    return sh;
+  }
+
+  function mul(a, b, o) {   // column-major 4×4: o = a·b
+    for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) {
+      o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+    }
+  }
+  const mvp = new Float32Array(16);
+
+  const layer = {
+    id: LAYER, type: 'custom', renderingMode: '3d',
+    onAdd(map, gl) {
+      if (!(gl instanceof WebGL2RenderingContext)) { console.warn('[map3d-cars] WebGL2 required'); S.gl = null; return; }
+      S.gl = gl;
+      const p = gl.createProgram();
+      gl.attachShader(p, compile(gl, gl.VERTEX_SHADER, VS)); gl.attachShader(p, compile(gl, gl.FRAGMENT_SHADER, FS));
+      gl.linkProgram(p);
+      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error('link: ' + gl.getProgramInfoLog(p));
+      S.prog = p;
+      for (const u of ['u_mvp', 'u_sunDir', 'u_sunColor', 'u_skyColor', 'u_groundColor', 'u_ambient']) S.loc[u] = gl.getUniformLocation(p, u);
+      S.vao = gl.createVertexArray(); gl.bindVertexArray(S.vao);
+      S.cubeBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, S.cubeBuf); gl.bufferData(gl.ARRAY_BUFFER, unitCube(), gl.STATIC_DRAW);
+      gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+      gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+      S.instBuf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, S.instBuf); gl.bufferData(gl.ARRAY_BUFFER, S.inst.byteLength, gl.DYNAMIC_DRAW);
+      const stride = FLOATS * 4;
+      for (const [loc, size, off] of [[2, 4, 0], [3, 4, 16], [4, 3, 32]]) {
+        gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, size, gl.FLOAT, false, stride, off); gl.vertexAttribDivisor(loc, 1);
+      }
+      gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, null);
+    },
+    onRemove(map, gl) {
+      if (!gl) return;
+      if (S.vao) gl.deleteVertexArray(S.vao);
+      if (S.cubeBuf) gl.deleteBuffer(S.cubeBuf);
+      if (S.instBuf) gl.deleteBuffer(S.instBuf);
+      if (S.prog) gl.deleteProgram(S.prog);
+      S.vao = S.cubeBuf = S.instBuf = S.prog = null;
+    },
+    render(gl, matrixOrOpts) {
+      if (!S.enabled || !S.prog || !S.origin) return;
+      const map = S.map;
+      if (map.getZoom() < MIN_ZOOM) return;
+      const raw = Array.isArray(matrixOrOpts) || ArrayBuffer.isView(matrixOrOpts) ? matrixOrOpts
+        : (matrixOrOpts && matrixOrOpts.defaultProjectionData && matrixOrOpts.defaultProjectionData.mainMatrix) || (matrixOrOpts && matrixOrOpts.modelViewProjectionMatrix);
+      if (!raw) return;
+      const now = performance.now();
+      const dt = S.last ? Math.min(MAX_FRAME_DT, (now - S.last) / 1000) : 0;
+      S.last = now;
+      step(dt);
+      const s = S.origin.scale, m = S.origin.merc;
+      const model = [s, 0, 0, 0, 0, 0, s, 0, 0, s, 0, 0, m.x, m.y, m.z, 1];
+      mul(raw, model, mvp);
+      gl.useProgram(S.prog);
+      gl.uniformMatrix4fv(S.loc.u_mvp, false, mvp);
+      const dm = S.opts.getStyle && S.opts.getStyle() === 'dm';
+      gl.uniform3f(S.loc.u_sunDir, 0.45, 0.8, 0.35);
+      gl.uniform3f(S.loc.u_sunColor, dm ? 0.55 : 1, dm ? 0.6 : 0.97, dm ? 0.75 : 0.9);
+      gl.uniform3f(S.loc.u_skyColor, dm ? 0.45 : 0.75, dm ? 0.52 : 0.85, dm ? 0.7 : 1);
+      gl.uniform3f(S.loc.u_groundColor, 0.35, 0.33, 0.3);
+      gl.uniform1f(S.loc.u_ambient, dm ? 0.25 : 0.32);
+      gl.enable(gl.DEPTH_TEST); gl.depthMask(true); gl.disable(gl.CULL_FACE);
+      gl.bindVertexArray(S.vao);
+      gl.bindBuffer(gl.ARRAY_BUFFER, S.instBuf);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, S.inst, 0, S.count * FLOATS);
+      if (S.count > 0) gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, S.count);
+      gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, null);
+      if (!document.hidden) map.triggerRepaint();     // keep animating (paused while the tab is hidden)
+    },
+  };
+
+  function ensureLayer() {
+    const map = S.map;
+    if (!map || map.getLayer(LAYER)) return;
+    try { map.addLayer(layer); } catch (e) { console.warn('[map3d-cars] layer unavailable:', e); }
+  }
+
+  function scheduleRefresh() { clearTimeout(S.timer); S.timer = setTimeout(() => { rebuildLanes(); if (S.map) S.map.triggerRepaint(); }, 200); }
+
+  const Map3DCars = {
+    attach(map, opts) {
+      S.map = map; S.opts = opts || {};
+      map.on('moveend', () => { if (S.enabled) scheduleRefresh(); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && S.enabled) { S.last = 0; map.triggerRepaint(); } });
+    },
+    setEnabled(on) {
+      S.enabled = !!on;
+      if (S.enabled) { ensureLayer(); setOrigin(); S.lanes.clear(); rebuildLanes(); S.last = 0; S.map.triggerRepaint(); }
+      else if (S.map && S.map.getLayer(LAYER)) { S.map.removeLayer(LAYER); }
+    },
+    // after setStyle() wiped the custom layer
+    restore() { if (S.enabled && S.map && !S.map.getLayer(LAYER)) { ensureLayer(); S.map.triggerRepaint(); } },
+    refresh() { if (S.enabled) scheduleRefresh(); },
+    setDensity(v) { S.density = Math.max(0.2, Math.min(2, v)); S.lanes.clear(); if (S.enabled) rebuildLanes(); },
+    setBikes(on) { S.bikesOn = !!on; S.lanes.clear(); if (S.enabled) rebuildLanes(); },
+    get stats() { return Object.assign({}, S.stats); },
+    levelOf, _state: S, _step: step, _rebuild: rebuildLanes,
+  };
+  global.Map3DCars = Map3DCars;
+})(window);
