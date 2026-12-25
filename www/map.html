@@ -744,6 +744,9 @@ body.sb-collapsed           { --map-left:0; }
 
 <!-- ── Map ──────────────────────────────────────────────────── -->
 <div id="map"></div>
+<div id="cars3dNotice" style="display:none;position:fixed;left:calc(var(--map-left, 0px) + 12px);bottom:34px;z-index:5;max-width:340px;padding:.35rem .6rem;border-radius:8px;background:rgba(17,24,39,.82);color:#fff;font-size:.72rem;line-height:1.4;pointer-events:none">
+  ⚠ Xe (2D/3D) chỉ là <b>minh hoạ mô phỏng</b> theo mức ùn của từng đoạn đường — số lượng và vị trí xe <b>không phải xe thật</b>.
+</div>
 
 <!-- ── No API key message ────────────────────────────────────── -->
 <div id="mapNoKey" style="display:none">
@@ -857,6 +860,25 @@ body.sb-collapsed           { --map-left:0; }
            own vector tiles — purely a rendering mode, independent of every other
            layer/tool above (left on while e.g. Traffic/AI Event are also on). -->
       <button class="map-btn" id="btn3D" style="display:none" title="Bật/tắt chế độ xem 3D (nghiêng camera + hiển thị khối nhà)">🧊 3D</button>
+      <!-- Simulated 3D vehicles on the live-traffic lines (needs 🧊 3D + the live traffic source). -->
+      <button class="map-btn" id="btn3DTrees" style="display:none" title="Cây xanh 3D trong công viên / mảng xanh của bản đồ nền (chỉ hiện khi bật 🧊 3D, zoom ≥ 15,5)">🌳 Cây</button>
+      <button class="map-btn" id="btnCars2D" style="display:none" title="Xe MÔ PHỎNG vẽ trên bản đồ PHẲNG 2D (nhìn từ trên xuống) theo mức ùn của tile Live Traffic — minh hoạ, không phải xe thật. Tự tắt 🧊 3D (nếu đang bật) và bật 🚦 Traffic (nguồn tối ưu).">🚗 Xe 2D</button>
+      <button class="map-btn" id="btn3DCars" style="display:none" title="Xe 3D MÔ PHỎNG theo mức ùn của tile Live Traffic (minh hoạ — không phải xe thật). Tự bật 🧊 3D và 🚦 Traffic (nguồn tối ưu).">🚗 Xe 3D</button>
+      <div id="cars3dOpts" style="display:none;gap:.4rem;align-items:center;flex-wrap:wrap;font-size:.72rem;color:var(--text-muted);padding:.1rem .3rem .3rem">
+        <label title="Giảm số xe vẽ ra để máy yếu chạy mượt hơn (% so với mật độ đầy đủ)">Mật độ xe
+          <select id="cars3dDensity" style="font-size:.72rem;padding:.1rem .2rem">
+            <option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option>
+            <option value="0.25">25%</option><option value="0.1">10%</option><option value="0.05">5%</option>
+          </select></label>
+        <label title="Xe máy chiếm bao nhiêu % trong tổng (ô tô + xe máy). Tổng số xe vẫn theo mức ùn và 'Mật độ xe'; chỉ tỉ lệ giữa xe máy và ô tô thay đổi.">Xe máy chiếm
+          <select id="cars3dBikeShare" style="font-size:.72rem;padding:.1rem .2rem">
+            <option value="auto">tự động (theo mức ùn)</option>
+            <option value="0">0%</option><option value="0.1">10%</option><option value="0.25">25%</option>
+            <option value="0.4">40%</option><option value="0.5">50%</option><option value="0.6">60%</option>
+            <option value="0.75">75%</option><option value="0.9">90%</option><option value="1">100%</option>
+          </select> tổng ô tô + xe máy</label>
+        <span id="cars3dCount" style="flex-basis:100%"></span>
+      </div>
       <!-- Map style toggle (single button, shows current mode) -->
       <button class="map-btn" id="btnStyleToggle" title="Toggle Light / Dark map">☀ Light</button>
     </div>
@@ -1410,6 +1432,8 @@ body.sb-collapsed           { --map-left:0; }
 <script type="module" src="video-stream.js"></script>
 <script src="app.js"></script>
 <script src="ptz-control.js"></script>
+<script src="map3d.js"></script>
+<script src="map3d-cars.js"></script>
 <script src="ai-analyze-hud.js"></script>
 <div class="gis-edit-ctx" id="gisEditCtxMenu"><button type="button" id="gisEditCtxAddBtn">➕ Thêm điểm giữa</button></div>
 <script>
@@ -1851,6 +1875,8 @@ function rebuildMapLayers() {
   // custom layer gets rebuilt, so keep this with the rest rather than
   // splitting the "was 3D on" check into its own listener.
   _ensure3DBuildingsLayer();
+  _apply3DTrees();
+  Map3DCars.restore();
   map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 0 });
 }
 
@@ -1868,7 +1894,16 @@ function rebuildMapLayers() {
 // so it blends in. minzoom is intentionally NOT matched to theirs (17) —
 // this system wants buildings visible further out; see the minzoom line.
 function _ensure3DBuildingsLayer() {
-  if (!map || map.getLayer(MAP_3D_BUILDINGS_LAYER)) return;
+  if (!map) return;
+  // The real-height dataset (map3d.js) draws the buildings. The old VietMap-tile layer below is
+  // only the fallback for when no dataset is installed (two extrusions of the same footprints
+  // would z-fight), so it is hidden as soon as the dataset is in use.
+  Map3D.setEnabled(_map3DMode).then(() => {
+    if (map.getLayer(MAP_3D_BUILDINGS_LAYER)) {
+      map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode && !Map3D.usingDataset ? 'visible' : 'none');
+    }
+  });
+  if (map.getLayer(MAP_3D_BUILDINGS_LAYER)) return;
   try {
     const sources = map.getStyle().sources || {};
     const vectorSourceId = Object.keys(sources).find(id => sources[id].type === 'vector');
@@ -1938,6 +1973,16 @@ async function initMap(apiKey) {
   });
 
   map.addControl(new vietmapgl.NavigationControl(), 'top-left');
+  Map3D.attach(map, { getStyle: () => _currentStyle });
+  Map3DCars.attach(map, { getFeatures: _liveTrafficFeatures, getGreen: _greenPolygons, getRoads: _baseRoads, getStyle: () => _currentStyle });
+  // new/refreshed live-traffic tiles → rebuild the vehicles of the pieces whose level changed
+  map.on('sourcedata', e => {
+    if (!e.isSourceLoaded) return;
+    if (_cars3DOn && e.sourceId === LIVE_TRAFFIC_SRC) Map3DCars.refresh();
+    else if (_map3DMode && _trees3DOn && _greenSourceIds().has(e.sourceId)) Map3DCars.refresh();   // base tiles arrived → trees
+  });
+  // the first frames after enabling may run before any base tile is parsed → try again once idle
+  map.on('idle', () => { if (_map3DMode && _trees3DOn && !Map3DCars.stats.trees) Map3DCars.refresh(); });
   map.addControl(new vietmapgl.ScaleControl({ unit:'metric' }), 'bottom-right');
   map.addControl(new vietmapgl.AttributionControl({ compact:true }), 'bottom-right');
 
@@ -3031,6 +3076,7 @@ async function toggleTraffic() {
     _trafficSourceIds.forEach(id => { try { map.removeSource(id); } catch(_){} });
     _trafficLayerIds = []; _trafficSourceIds = []; _trafficTileTemplates = {};
     _trafficOn = false;
+    if (_cars3DOn) _set3DCars(false);
     document.getElementById('btnTraffic').classList.remove('active');
     return;
   }
@@ -3197,13 +3243,208 @@ document.getElementById('btn3D').addEventListener('click', function() {
   _map3DMode = !_map3DMode;
   this.classList.toggle('active', _map3DMode);
   localStorage.setItem('map_3d_mode', _map3DMode ? '1' : '0');
+  setTimeout(_apply3DTrees, 0);
   if (map) {
     map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 500 });
     _ensure3DBuildingsLayer(); // no-op if already added
     if (map.getLayer(MAP_3D_BUILDINGS_LAYER)) {
-      map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode ? 'visible' : 'none');
+      map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode && !Map3D.usingDataset ? 'visible' : 'none');
     }
   }
+});
+
+// ── 🌳 Cây 3D: boxes inside the park / wood / grass polygons of the base map's vector tiles ──
+let _trees3DOn = localStorage.getItem('map_3d_trees') !== '0';
+// Which (source, source-layer, filter) draw GREEN areas in the current base style? Found from the style
+// itself (fill layers whose name or plain fill colour is green), so it works with whatever layer names
+// VietMap uses; the OpenMapTiles names are only a fallback.
+let _greenSpecs = null, _greenSpecsStyle = '';
+function _isGreenColor(c) {
+  try {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#000'; g.fillStyle = c; g.fillRect(0, 0, 1, 1);
+    const [r, gg, b, a] = g.getImageData(0, 0, 1, 1).data;
+    return a > 0 && gg > r + 8 && gg > b + 8;
+  } catch (_) { return false; }
+}
+function _discoverGreenSpecs() {
+  const style = map.getStyle() || {};
+  const sig = _currentStyle + ':' + (style.layers || []).length;
+  if (_greenSpecs && _greenSpecsStyle === sig) return _greenSpecs;
+  const out = [], seen = new Set();
+  const NOT = /(building|water|road|rail|aero|airport|industrial|commercial|residential|cemetery|parking|sand|ice|glacier|school|hospital|stadium|military|farm)/;
+  const NAME = /(park|wood|forest|grass|garden|green|golf|meadow|recreation|pitch|orchard)/;
+  for (const l of style.layers || []) {
+    if (l.type !== 'fill' || !l.source || !l['source-layer']) continue;
+    const src = (style.sources || {})[l.source];
+    if (!src || src.type !== 'vector' || l.source === LIVE_TRAFFIC_SRC || _trafficSourceIds.includes(l.source)) continue;
+    const name = (l.id + ' ' + l['source-layer']).toLowerCase();
+    if (NOT.test(name)) continue;
+    const col = l.paint && typeof l.paint['fill-color'] === 'string' ? l.paint['fill-color'] : null;
+    const green = col ? _isGreenColor(col) : null;
+    if (!((NAME.test(name) && green !== false) || green === true)) continue;
+    const k = l.source + '|' + l['source-layer'] + '|' + JSON.stringify(l.filter || null);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ source: l.source, sourceLayer: l['source-layer'], filter: l.filter || null, id: l.id });
+  }
+  if (!out.length) {                                    // nothing recognisable → the OpenMapTiles names
+    const sid = (style.sources || {}).openmaptiles ? 'openmaptiles' : Object.keys(style.sources || {}).find(id => style.sources[id].type === 'vector' && id !== LIVE_TRAFFIC_SRC && !_trafficSourceIds.includes(id));
+    if (sid) {
+      out.push({ source: sid, sourceLayer: 'park', filter: null, id: 'park*' });
+      out.push({ source: sid, sourceLayer: 'landcover', filter: ['in', 'class', 'wood', 'grass'], id: 'landcover*' });
+      out.push({ source: sid, sourceLayer: 'landuse', filter: ['in', 'class', 'park', 'garden', 'recreation_ground', 'village_green', 'playground'], id: 'landuse*' });
+    }
+  }
+  _greenSpecs = out; _greenSpecsStyle = sig;
+  console.info('[3D] lớp cây xanh dò được từ style:', out.map(x => `${x.id} (${x.source}/${x.sourceLayer})`).join(', ') || 'không có');
+  const b = document.getElementById('btn3DTrees');
+  if (b) b.title = 'Cây xanh 3D trong công viên / mảng xanh của bản đồ nền (chỉ hiện khi bật 🧊 3D, zoom ≥ 15,5). Lớp xanh dùng: ' + (out.map(x => x.id).join(', ') || 'không tìm thấy lớp nào trong style');
+  return out;
+}
+function _greenSourceIds() { try { return new Set(_discoverGreenSpecs().map(x => x.source)); } catch (_) { return new Set(); } }
+function _greenPolygons() {
+  try {
+    if (!map) return [];
+    const out = [];
+    const add = feats => feats.forEach(f => {
+      const g = f.geometry;
+      if (g.type === 'Polygon') out.push({ rings: g.coordinates });
+      else if (g.type === 'MultiPolygon') g.coordinates.forEach(p => out.push({ rings: p }));
+    });
+    for (const sp of _discoverGreenSpecs()) {
+      const opt = { sourceLayer: sp.sourceLayer };
+      if (sp.filter) opt.filter = sp.filter;
+      try { add(map.querySourceFeatures(sp.source, opt)); } catch (_) { /* source not ready yet */ }
+    }
+    return out;
+  } catch (_) { return []; }
+}
+// Roads of the base map with their one-way flag (OpenMapTiles `transportation.oneway`: 1 / -1 / none).
+let _roadSpecs = null, _roadSpecsSig = '';
+function _discoverRoadSpecs() {
+  const style = map.getStyle() || {};
+  const sig = _currentStyle + ':' + (style.layers || []).length;
+  if (_roadSpecs && _roadSpecsSig === sig) return _roadSpecs;
+  const out = [], seen = new Set();
+  for (const l of style.layers || []) {
+    if (l.type !== 'line' || !l.source || !l['source-layer']) continue;
+    const src = (style.sources || {})[l.source];
+    if (!src || src.type !== 'vector' || l.source === LIVE_TRAFFIC_SRC || _trafficSourceIds.includes(l.source)) continue;
+    if (!/^(transportation|road|roads|highway|street|streets)$/i.test(l['source-layer'])) continue;
+    const k = l.source + '|' + l['source-layer'];
+    if (!seen.has(k)) { seen.add(k); out.push({ source: l.source, sourceLayer: l['source-layer'] }); }
+  }
+  if (!out.length && (style.sources || {}).openmaptiles) out.push({ source: 'openmaptiles', sourceLayer: 'transportation' });
+  _roadSpecs = out; _roadSpecsSig = sig;
+  console.info('[3D] lớp đường của nền (để nhận diện 1 chiều/2 chiều):', out.map(x => x.source + '/' + x.sourceLayer).join(', ') || 'không có');
+  return out;
+}
+function _normOneway(v) {
+  if (v === 1 || v === '1' || v === true || v === 'yes' || v === 'true') return 1;
+  if (v === -1 || v === '-1' || v === 'reverse') return -1;
+  return 0;
+}
+function _baseRoads() {
+  const out = [];
+  try {
+    for (const sp of _discoverRoadSpecs()) {
+      let feats = [];
+      try { feats = map.querySourceFeatures(sp.source, { sourceLayer: sp.sourceLayer }); } catch (_) { continue; }
+      for (const f of feats) {
+        const g = f.geometry, p = f.properties || {};
+        if (/^(rail|transit|path|track|ferry|aerialway|ski|pier|bridleway|footway|cycleway|steps)/i.test(String(p.class || ''))) continue;
+        const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
+        const ow = _normOneway(p.oneway);
+        for (const ln of lines) if (ln.length > 1) out.push({ coords: ln, oneway: ow });
+      }
+    }
+  } catch (_) { /* no base tiles yet */ }
+  return out;
+}
+function _apply3DTrees() {
+  const on = !!map && _map3DMode && _trees3DOn;
+  document.getElementById('btn3DTrees').classList.toggle('active', on);
+  Map3DCars.setTrees(on);
+}
+document.getElementById('btn3DTrees').addEventListener('click', function() {
+  _trees3DOn = !_trees3DOn;
+  localStorage.setItem('map_3d_trees', _trees3DOn ? '1' : '0');
+  if (_trees3DOn && !_map3DMode) document.getElementById('btn3D').click(); else _apply3DTrees();
+});
+
+// ── 🚗 Xe 3D (simulated vehicles on the live-traffic tile lines) ──
+let _cars3DOn = false;
+const LIVE_TRAFFIC_SRC = 'vml-traffic-live';
+function _liveTrafficFeatures() {
+  try {
+    if (!map || !map.getSource(LIVE_TRAFFIC_SRC)) return [];
+    return map.querySourceFeatures(LIVE_TRAFFIC_SRC, { sourceLayer: 'jam' });
+  } catch (_) { return []; }
+}
+function _applyCarsOpts() {
+  const d = parseFloat(document.getElementById('cars3dDensity').value) || 1;
+  localStorage.setItem('map_3d_cars_density', String(d));
+  const bs = document.getElementById('cars3dBikeShare').value;
+  localStorage.setItem('map_3d_cars_bikeshare', bs);
+  Map3DCars.setBikeShare(bs === 'auto' ? null : parseFloat(bs));
+  Map3DCars.setDensity(d);
+  _updateCarsCount();
+}
+function _updateCarsCount() {
+  const st = Map3DCars.stats;
+  const pct = (n, t) => t ? Math.round(100 * n / t) + '%' : '0%';
+  const cb = st.cars + st.bikes;
+  document.getElementById('cars3dCount').textContent = _cars3DOn
+    ? `${st.vehicles.toLocaleString('vi-VN')} xe (xe máy ${pct(st.bikes, cb)} · ô tô ${pct(st.cars, cb)} · buýt ${st.buses}) · ${st.boxes.toLocaleString('vi-VN')} khối` +
+      (st.roadInfo ? ` · link: 1 chiều ${st.linkFwd + st.linkRev}, 2 chiều ${st.linkTwo}, ước đoán ${st.linkGuess}`
+                   : ' · nền bản đồ KHÔNG có dữ liệu 1 chiều → ước đoán theo link song song') : '';
+}
+setInterval(() => { if (_cars3DOn) _updateCarsCount(); }, 1500);
+document.getElementById('cars3dDensity').addEventListener('change', _applyCarsOpts);
+document.getElementById('cars3dBikeShare').addEventListener('change', _applyCarsOpts);
+(function () {   // restore the saved choices (before the first enable)
+  const d = localStorage.getItem('map_3d_cars_density'), b = localStorage.getItem('map_3d_cars_bikeshare');
+  if (d && [...document.getElementById('cars3dDensity').options].some(o => o.value === d)) document.getElementById('cars3dDensity').value = d;
+  if (b && [...document.getElementById('cars3dBikeShare').options].some(o => o.value === b)) document.getElementById('cars3dBikeShare').value = b;
+})();
+let _carsView = '3d';   // '3d' = tilted camera + 3D buildings, '2d' = flat top-down map
+function _set3DCars(on, view) {
+  _cars3DOn = !!on;
+  if (view) _carsView = view;
+  localStorage.setItem('map_3d_cars', on ? '1' : '0');
+  document.getElementById('btn3DCars').classList.toggle('active', _cars3DOn && _carsView === '3d');
+  document.getElementById('btnCars2D').classList.toggle('active', _cars3DOn && _carsView === '2d');
+  document.getElementById('cars3dNotice').style.display = _cars3DOn ? '' : 'none';
+  document.getElementById('cars3dOpts').style.display = _cars3DOn ? 'flex' : 'none';
+  if (_cars3DOn) _applyCarsOpts();      // density / bikes BEFORE the first build
+  Map3DCars.setEnabled(_cars3DOn);
+  _updateCarsCount();
+}
+// Start (or switch the view of) the simulated vehicles. They only need the live-traffic tiles.
+async function _startCars(view, btn) {
+  if (!canUseTrafficLive()) { alert('Cần quyền "Live Traffic" để dùng xe mô phỏng.'); return; }
+  btn.disabled = true;
+  try {
+    if (view === '3d' && !_map3DMode) document.getElementById('btn3D').click();            // tilted camera + buildings
+    if (view === '2d' && _map3DMode) document.getElementById('btn3D').click();             // flat map: 3D off (pitch 0)
+    if (_trafficSource !== 'live') {                                                        // the tile source that has the levels
+      const wasOn = _trafficOn;
+      setTrafficSource('live');                                                             // when on, this reloads it asynchronously
+      for (let i = 0; wasOn && !_trafficOn && i < 80; i++) await new Promise(r => setTimeout(r, 100));
+    }
+    if (!_trafficOn) await toggleTraffic();
+    if (!_trafficOn || !map.getSource(LIVE_TRAFFIC_SRC)) { alert('Chưa bật được lớp Traffic (nguồn tối ưu) — kiểm tra API key VietMap Live.'); return; }
+    if (map.getZoom() < 15) map.easeTo({ zoom: 16, duration: 600 });                        // vehicles only show from zoom 15
+    _set3DCars(true, view);
+  } finally { btn.disabled = false; }
+}
+document.getElementById('btn3DCars').addEventListener('click', function() {
+  if (_cars3DOn && _carsView === '3d') _set3DCars(false); else _startCars('3d', this);
+});
+document.getElementById('btnCars2D').addEventListener('click', function() {
+  if (_cars3DOn && _carsView === '2d') _set3DCars(false); else _startCars('2d', this);
 });
 
 document.getElementById('btnEdit').addEventListener('click', async function() {
@@ -6537,10 +6778,13 @@ document.getElementById('btnMobileNav').addEventListener('click', () => {
   }
   if (canMap3D()) {
     document.getElementById('btn3D').style.display = '';
+    document.getElementById('btn3DTrees').style.display = '';
+    if (canUseTrafficLive()) document.getElementById('btn3DCars').style.display = '';
     document.getElementById('btn3D').classList.toggle('active', _map3DMode);
   } else {
     _map3DMode = false; // ignore a stale localStorage flag if permission was revoked
   }
+  if (canUseTrafficLive()) document.getElementById('btnCars2D').style.display = '';
   const snapPreviewAllowed = canMapSnapshotPreview();
   if (snapPreviewAllowed) {
     document.getElementById('btnSnapPreview').style.display = '';

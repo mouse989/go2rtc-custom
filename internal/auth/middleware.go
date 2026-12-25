@@ -419,6 +419,13 @@ func userCanAccessPath(u *User, path string) bool {
 			return true
 		}
 	}
+	// 🧊 3D mode: real-height building tiles (internal/buildings3d). The handlers re-check the
+	// flag; the admin-only config/build/data endpoints re-check the role.
+	if u.AllowMap3D {
+		if strings.HasPrefix(path, "/api/buildings3d/status") || strings.HasPrefix(path, "/api/buildings3d/tile") {
+			return true
+		}
+	}
 	// AllowMapRoute gates map.html's "🛣 Theo tuyến" tool client-side
 	// (canMapRoute() hides the button), but that was never matched by a
 	// server-side allow — /api/vietmap/route sat in neither

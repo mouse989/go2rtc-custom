@@ -730,6 +730,40 @@ Nghẽn đầu nút = (JF lớn nhất − JF nhỏ nhất giữa các đoạn c
         </div>
       </div>
 
+      <div class="card" style="max-width:520px;margin-top:1rem" id="b3dCard">
+        <div style="padding:1.1rem 1.25rem;border-bottom:1px solid var(--border)">
+          <h3 style="font-size:.95rem;font-weight:700">🧊 Dữ liệu nhà 3D (chiều cao thật)</h3>
+        </div>
+        <div style="padding:1.1rem 1.25rem;display:flex;flex-direction:column;gap:.7rem;font-size:.8rem">
+          <p style="font-size:.74rem;color:var(--text-muted);margin:0">
+            Chế độ <b>🧊 3D</b> trên bản đồ cần dữ liệu nhà có chiều cao thật. Bấm <b>Tạo dữ liệu</b> để hệ thống tự tải footprint + chiều cao từ
+            bộ dữ liệu mở <b>GlobalBuildingAtlas LoD1</b> (TUM), lọc theo các vùng bên dưới và ghi vào một tệp SQLite trên server — <b>không cần cài Python</b>.
+            Chỉ cần làm <b>một lần</b> (vài chục phút, tải vài trăm MB – vài GB tùy bố cục nguồn); chưa tạo thì bản đồ dùng lớp 3D cũ. Cần ghi công
+            “© TUM GlobalBuildingAtlas” (đã hiện trên bản đồ).
+          </p>
+          <div id="b3dStatus" style="padding:.5rem .65rem;border:1px solid var(--border);border-radius:8px;background:var(--surface2);line-height:1.6;overflow-wrap:anywhere">Đang tải…</div>
+          <label>Địa chỉ tệp nguồn (GeoParquet, hỗ trợ tải từng phần)
+            <input type="text" id="b3dUrl" style="width:100%;font-family:monospace;font-size:.72rem"></label>
+          <label>Hoặc đường dẫn tệp .parquet đã tải sẵn trên server (ưu tiên hơn địa chỉ ở trên)
+            <input type="text" id="b3dFile" placeholder="ví dụ D:\data\e105_n15_e110_n10.parquet" style="width:100%;font-family:monospace;font-size:.72rem"></label>
+          <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:.55rem">
+            <label>Bỏ nhà nhỏ hơn (m²) <input type="number" id="b3dMinArea" min="0" max="5000" style="width:100%"></label>
+            <label>Thư mục lưu (trống = mặc định) <input type="text" id="b3dDir" style="width:100%;font-family:monospace"></label>
+          </div>
+          <label style="display:flex;align-items:flex-start;gap:.5rem;cursor:pointer;font-weight:600"><input type="checkbox" id="b3dWhole" style="width:auto;margin-top:.15rem" onchange="b3dWholeChange()">
+            <span>Giữ <u>tất cả</u> công trình trong địa giới hành chính TP. Hồ Chí Minh
+              <span style="display:block;font-weight:400;color:var(--text-muted);font-size:.72rem">Dùng ranh <b>các phường/xã đã nhập</b> (KML ở trang "Gợi ý tuyến TTI"): tải toàn bộ khu vực rồi chỉ giữ công trình nằm trong ranh — không bị giới hạn ở các vùng đô thị bên dưới. Dữ liệu và thời gian tạo sẽ lớn hơn.</span></span></label>
+          <div id="b3dBoxes" style="font-size:.72rem;color:var(--text-muted)"></div>
+          <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="b3dSave()">💾 Lưu cấu hình</button>
+            <button type="button" class="btn btn-primary btn-sm" id="b3dStartBtn" onclick="b3dStart()">⚙ Tạo dữ liệu</button>
+            <button type="button" class="btn btn-secondary btn-sm" id="b3dCancelBtn" onclick="b3dCancel()" style="display:none">■ Huỷ</button>
+            <button type="button" class="btn btn-danger btn-sm" id="b3dDelBtn" onclick="b3dDelete()">🗑 Xóa dữ liệu</button>
+            <span id="b3dMsg" style="font-size:.76rem;color:var(--text-muted)"></span>
+          </div>
+        </div>
+      </div>
+
       <div class="card" style="max-width:520px;margin-top:1rem" id="apiLogCard">
         <div style="padding:1.1rem 1.25rem;border-bottom:1px solid var(--border)">
           <h3 style="font-size:.95rem;font-weight:700">🌐 Ghi log yêu cầu API (debug)</h3>
@@ -3102,6 +3136,7 @@ async function loadSettings() {
   loadRtspCreds();
   loadApiLogCfg();
   jhLoad();
+  b3dLoad();
   loadModules();
   loadAIClassColors();
   loadJfColorStops();
@@ -3764,6 +3799,76 @@ function jhRenderFiles(d) {
     `<div style="color:var(--text-muted)">${escHtml(g.periodStart || '')} → ${escHtml(g.periodEnd || '')} · ${jhNum(g.cycles)} vòng · ${jhMB(g.sizeBytes)}</div>` +
     `<div style="display:flex;gap:.4rem;margin-top:.25rem"><button type="button" class="btn btn-secondary btn-sm" onclick="jhDownload('${escHtml(g.name)}')">⬇ Sao lưu (.gz)</button>` +
     `<button type="button" class="btn btn-danger btn-sm" ${g.active ? 'disabled title="Đang ghi — tắt thu thập trước"' : ''} onclick="jhDelete('${escHtml(g.name)}')">🗑 Xóa</button></div></div>`).join('');
+}
+
+
+// ── 🧊 Dữ liệu nhà 3D (internal/buildings3d) ─────────────────────────
+let _b3dTimer = null;
+function b3dMB(n) { return n >= 1e9 ? (n / 1e9).toFixed(2) + ' GB' : (n / 1048576).toFixed(1) + ' MB'; }
+function b3dRender(st) {
+  const el = document.getElementById('b3dStatus');
+  const info = st.info || {}, job = st.job || {};
+  let h = info.available
+    ? `✅ Đã có dữ liệu: <b>${Number(info.count).toLocaleString('vi-VN')}</b> công trình · ${b3dMB(info.sizeBytes || 0)}<br><span style="color:var(--text-muted)">Tạo lúc ${escHtml(info.builtAt || '?')} · nguồn ${escHtml(info.source || '?')}</span>`
+    : '⚪ Chưa có dữ liệu — bản đồ 3D đang dùng lớp nhà cũ (chiều cao mặc định).';
+  if (job.running) {
+    const pct = job.rowGroups ? Math.round(100 * job.done / job.rowGroups) : 0;
+    h += `<div style="margin-top:.35rem">⏳ <b>${escHtml(job.phase || '')}</b> — ${job.done || 0}/${job.rowGroups || 0} khối (${pct}%) · giữ ${Number(job.buildings || 0).toLocaleString('vi-VN')} công trình · đã tải ${b3dMB(job.bytesRead || 0)}</div>`;
+  } else if (job.error) {
+    h += `<div style="margin-top:.35rem;color:#dc2626">✗ Lần tạo gần nhất lỗi: ${escHtml(job.error)}</div>`;
+  } else if (job.cancelled) {
+    h += '<div style="margin-top:.35rem;color:var(--text-muted)">Lần tạo gần nhất đã bị huỷ (dữ liệu cũ được giữ nguyên).</div>';
+  }
+  el.innerHTML = h;
+  document.getElementById('b3dStartBtn').disabled = !!job.running;
+  document.getElementById('b3dCancelBtn').style.display = job.running ? '' : 'none';
+  document.getElementById('b3dDelBtn').disabled = !!job.running || !info.available;
+  clearTimeout(_b3dTimer);
+  if (job.running) _b3dTimer = setTimeout(b3dRefresh, 2000);
+}
+async function b3dRefresh() { try { b3dRender(await apiFetch('/api/buildings3d/status')); } catch (e) { /* ignore */ } }
+async function b3dLoad() {
+  try {
+    const c = await apiFetch('/api/buildings3d/config');
+    const cf = c.config || {};
+    document.getElementById('b3dUrl').value = cf.sourceUrl || '';
+    document.getElementById('b3dFile').value = cf.sourceFile || '';
+    document.getElementById('b3dMinArea').value = cf.minAreaM2 ?? 18;
+    document.getElementById('b3dDir').value = cf.dataDir || '';
+    window._b3dConfig = cf; window._b3dWards = c.wardCount || 0;
+    document.getElementById('b3dWhole').checked = !!cf.wholeCity;
+    b3dWholeChange(true);
+  } catch (e) { document.getElementById('b3dStatus').textContent = '✗ ' + e.message; return; }
+  b3dRefresh();
+}
+function b3dWholeChange(initial) {
+  const cf = window._b3dConfig || {}, whole = document.getElementById('b3dWhole').checked, n = window._b3dWards || 0;
+  document.getElementById('b3dBoxes').innerHTML = whole
+    ? (n ? `Vùng được giữ: <b>toàn bộ địa giới TP.HCM</b> theo ${n} phường/xã đã nhập.`
+         : '<span style="color:#dc2626">Chưa có ranh phường/xã — hãy nhập KML ở trang "Gợi ý tuyến TTI" trước khi tạo dữ liệu.</span>')
+    : 'Vùng được giữ (' + (cf.boxes || []).length + '): ' + (cf.boxes || []).map(b => escHtml(b.name)).join(' · ') +
+      '. Sửa danh sách vùng bằng tệp <code>buildings3d.json</code> cạnh file cấu hình.';
+}
+async function b3dSave() {
+  const msg = document.getElementById('b3dMsg');
+  const body = Object.assign({}, window._b3dConfig || {}, {
+    sourceUrl: document.getElementById('b3dUrl').value.trim(), sourceFile: document.getElementById('b3dFile').value.trim(),
+    minAreaM2: parseFloat(document.getElementById('b3dMinArea').value) || 0, dataDir: document.getElementById('b3dDir').value.trim(),
+    wholeCity: document.getElementById('b3dWhole').checked,
+  });
+  try { const r = await apiFetch('/api/buildings3d/config', { method: 'PUT', body }); window._b3dConfig = r.config; msg.textContent = '✓ Đã lưu'; b3dRefresh(); }
+  catch (e) { msg.textContent = '✗ ' + e.message; }
+}
+async function b3dStart() {
+  const msg = document.getElementById('b3dMsg');
+  if (!confirm('Tạo dữ liệu nhà 3D bây giờ? Server sẽ tải dữ liệu từ nguồn đã cấu hình (có thể vài trăm MB đến vài GB) và ghi đè dữ liệu cũ khi xong. Có thể huỷ giữa chừng.')) return;
+  try { await b3dSave(); await apiFetch('/api/buildings3d/build?confirm=1', { method: 'POST' }); msg.textContent = '⏳ Đã bắt đầu'; b3dRefresh(); }
+  catch (e) { msg.textContent = '✗ ' + e.message; }
+}
+async function b3dCancel() { try { await apiFetch('/api/buildings3d/build', { method: 'DELETE' }); b3dRefresh(); } catch (e) { document.getElementById('b3dMsg').textContent = '✗ ' + e.message; } }
+async function b3dDelete() {
+  if (!confirm('Xóa dữ liệu nhà 3D khỏi server? Bản đồ 3D sẽ quay về lớp nhà cũ; muốn có lại phải tạo lại.')) return;
+  try { await apiFetch('/api/buildings3d/data', { method: 'DELETE' }); b3dRefresh(); } catch (e) { document.getElementById('b3dMsg').textContent = '✗ ' + e.message; }
 }
 
 async function jhRefreshStatus() {
