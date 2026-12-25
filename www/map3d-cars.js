@@ -324,10 +324,16 @@
   function step(dt) {
     S.simT += dt;
     const t = S.simT;
+    // Seen (almost) straight from above — the 2D map — a true-size car is 1–3 px, so its footprint is enlarged
+    // as the zoom drops (×1 from zoom 17, up to ×2.2 at zoom 15); tilted views keep the real size.
+    const flat = S.map && S.map.getPitch() < 25;
+    const fk = flat ? Math.max(1, Math.min(2.2, 1 + (17 - S.map.getZoom()) * 0.6)) : 1;
+    S.stats.flat = !!flat; S.stats.footprint = fk;
     let n = 0, vehicles = 0, nCar = 0, nBike = 0, nBus = 0;
     const I = S.inst;
     const push = (x, y, z, yaw, sx, sy, sz, em, c) => {
       if (n >= MAX_BOX) return;
+      if (fk !== 1 && c !== undefined) { sx *= fk; sz *= fk; }
       const o = n * FLOATS;
       I[o] = x; I[o + 1] = y; I[o + 2] = z; I[o + 3] = yaw; I[o + 4] = sx; I[o + 5] = sy; I[o + 6] = sz; I[o + 7] = em; I[o + 8] = c[0]; I[o + 9] = c[1]; I[o + 10] = c[2];
       n++;
@@ -368,17 +374,17 @@
           if (a.kind === 'car') nCar++; else if (a.kind === 'bike') nBike++; else nBus++;
           if (a.kind === 'car') {
             push(px, 0.25, pz, yaw, 4.4, 0.75, 1.8, 0, a.color);
-            push(px - ux * 0.3, 1.0, pz - uz * 0.3, yaw, 2.3, 0.62, 1.6, 0, GLASS);
-            push(px + ux * 2.2, 0.6, pz + uz * 2.2, yaw, 0.12, 0.2, 1.5, 0.14, HEAD);
-            if (brake > 0.05) push(px - ux * 2.2, 0.62, pz - uz * 2.2, yaw, 0.12, 0.22, 1.5, brake, RED);
-            else push(px - ux * 2.2, 0.62, pz - uz * 2.2, yaw, 0.12, 0.22, 1.5, 0, [0.35, 0.05, 0.05]);
+            push(px - ux * 0.3 * fk, 1.0, pz - uz * 0.3 * fk, yaw, 2.3, 0.62, 1.6, 0, GLASS);
+            push(px + ux * 2.2 * fk, 0.6, pz + uz * 2.2 * fk, yaw, 0.12, 0.2, 1.5, 0.14, HEAD);
+            if (brake > 0.05) push(px - ux * 2.2 * fk, 0.62, pz - uz * 2.2 * fk, yaw, 0.12, 0.22, 1.5, brake, RED);
+            else push(px - ux * 2.2 * fk, 0.62, pz - uz * 2.2 * fk, yaw, 0.12, 0.22, 1.5, 0, [0.35, 0.05, 0.05]);
           } else if (a.kind === 'bike') {
             push(px, 0.3, pz, yaw, 1.9, 0.7, 0.45, brake > 0.3 ? 0.3 : 0, a.color);
-            push(px - ux * 0.1, 0.95, pz - uz * 0.1, yaw, 0.5, 0.75, 0.5, 0, SKIN);
+            push(px - ux * 0.1 * fk, 0.95, pz - uz * 0.1 * fk, yaw, 0.5, 0.75, 0.5, 0, SKIN);
           } else {
             push(px, 0.35, pz, yaw, 10.5, 2.6, 2.5, 0, a.color);
-            push(px - ux * 1.5, 2.95, pz - uz * 1.5, yaw, 3.2, 0.4, 1.8, 0, [0.85, 0.87, 0.9]);
-            if (brake > 0.05) push(px - ux * 5.3, 0.9, pz - uz * 5.3, yaw, 0.12, 0.3, 2.2, brake, RED);
+            push(px - ux * 1.5 * fk, 2.95, pz - uz * 1.5 * fk, yaw, 3.2, 0.4, 1.8, 0, [0.85, 0.87, 0.9]);
+            if (brake > 0.05) push(px - ux * 5.3 * fk, 0.9, pz - uz * 5.3 * fk, yaw, 0.12, 0.3, 2.2, brake, RED);
           }
         }
       }

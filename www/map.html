@@ -745,7 +745,7 @@ body.sb-collapsed           { --map-left:0; }
 <!-- ── Map ──────────────────────────────────────────────────── -->
 <div id="map"></div>
 <div id="cars3dNotice" style="display:none;position:fixed;left:calc(var(--map-left, 0px) + 12px);bottom:34px;z-index:5;max-width:340px;padding:.35rem .6rem;border-radius:8px;background:rgba(17,24,39,.82);color:#fff;font-size:.72rem;line-height:1.4;pointer-events:none">
-  ⚠ Xe 3D chỉ là <b>minh hoạ mô phỏng</b> theo mức ùn của từng đoạn đường — số lượng và vị trí xe <b>không phải xe thật</b>.
+  ⚠ Xe (2D/3D) chỉ là <b>minh hoạ mô phỏng</b> theo mức ùn của từng đoạn đường — số lượng và vị trí xe <b>không phải xe thật</b>.
 </div>
 
 <!-- ── No API key message ────────────────────────────────────── -->
@@ -862,6 +862,7 @@ body.sb-collapsed           { --map-left:0; }
       <button class="map-btn" id="btn3D" style="display:none" title="Bật/tắt chế độ xem 3D (nghiêng camera + hiển thị khối nhà)">🧊 3D</button>
       <!-- Simulated 3D vehicles on the live-traffic lines (needs 🧊 3D + the live traffic source). -->
       <button class="map-btn" id="btn3DTrees" style="display:none" title="Cây xanh 3D trong công viên / mảng xanh của bản đồ nền (chỉ hiện khi bật 🧊 3D, zoom ≥ 15,5)">🌳 Cây</button>
+      <button class="map-btn" id="btnCars2D" style="display:none" title="Xe MÔ PHỎNG vẽ trên bản đồ PHẲNG 2D (nhìn từ trên xuống) theo mức ùn của tile Live Traffic — minh hoạ, không phải xe thật. Tự tắt 🧊 3D (nếu đang bật) và bật 🚦 Traffic (nguồn tối ưu).">🚗 Xe 2D</button>
       <button class="map-btn" id="btn3DCars" style="display:none" title="Xe 3D MÔ PHỎNG theo mức ùn của tile Live Traffic (minh hoạ — không phải xe thật). Tự bật 🧊 3D và 🚦 Traffic (nguồn tối ưu).">🚗 Xe 3D</button>
       <div id="cars3dOpts" style="display:none;gap:.4rem;align-items:center;flex-wrap:wrap;font-size:.72rem;color:var(--text-muted);padding:.1rem .3rem .3rem">
         <label title="Giảm số xe vẽ ra để máy yếu chạy mượt hơn (% so với mật độ đầy đủ)">Mật độ xe
@@ -3242,7 +3243,6 @@ document.getElementById('btn3D').addEventListener('click', function() {
   _map3DMode = !_map3DMode;
   this.classList.toggle('active', _map3DMode);
   localStorage.setItem('map_3d_mode', _map3DMode ? '1' : '0');
-  if (!_map3DMode && _cars3DOn) _set3DCars(false);
   setTimeout(_apply3DTrees, 0);
   if (map) {
     map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 500 });
@@ -3409,32 +3409,42 @@ document.getElementById('cars3dBikeShare').addEventListener('change', _applyCars
   if (d && [...document.getElementById('cars3dDensity').options].some(o => o.value === d)) document.getElementById('cars3dDensity').value = d;
   if (b && [...document.getElementById('cars3dBikeShare').options].some(o => o.value === b)) document.getElementById('cars3dBikeShare').value = b;
 })();
-function _set3DCars(on) {
+let _carsView = '3d';   // '3d' = tilted camera + 3D buildings, '2d' = flat top-down map
+function _set3DCars(on, view) {
   _cars3DOn = !!on;
+  if (view) _carsView = view;
   localStorage.setItem('map_3d_cars', on ? '1' : '0');
-  document.getElementById('btn3DCars').classList.toggle('active', _cars3DOn);
+  document.getElementById('btn3DCars').classList.toggle('active', _cars3DOn && _carsView === '3d');
+  document.getElementById('btnCars2D').classList.toggle('active', _cars3DOn && _carsView === '2d');
   document.getElementById('cars3dNotice').style.display = _cars3DOn ? '' : 'none';
   document.getElementById('cars3dOpts').style.display = _cars3DOn ? 'flex' : 'none';
   if (_cars3DOn) _applyCarsOpts();      // density / bikes BEFORE the first build
   Map3DCars.setEnabled(_cars3DOn);
   _updateCarsCount();
 }
-document.getElementById('btn3DCars').addEventListener('click', async function() {
-  if (_cars3DOn) { _set3DCars(false); return; }
-  if (!canUseTrafficLive()) { alert('Cần quyền "Live Traffic" để dùng xe 3D.'); return; }
-  this.disabled = true;
+// Start (or switch the view of) the simulated vehicles. They only need the live-traffic tiles.
+async function _startCars(view, btn) {
+  if (!canUseTrafficLive()) { alert('Cần quyền "Live Traffic" để dùng xe mô phỏng.'); return; }
+  btn.disabled = true;
   try {
-    if (!_map3DMode) document.getElementById('btn3D').click();             // 3D view first
-    if (_trafficSource !== 'live') {                                        // the tile source that has the levels
+    if (view === '3d' && !_map3DMode) document.getElementById('btn3D').click();            // tilted camera + buildings
+    if (view === '2d' && _map3DMode) document.getElementById('btn3D').click();             // flat map: 3D off (pitch 0)
+    if (_trafficSource !== 'live') {                                                        // the tile source that has the levels
       const wasOn = _trafficOn;
-      setTrafficSource('live');                                             // when on, this reloads it asynchronously
+      setTrafficSource('live');                                                             // when on, this reloads it asynchronously
       for (let i = 0; wasOn && !_trafficOn && i < 80; i++) await new Promise(r => setTimeout(r, 100));
     }
     if (!_trafficOn) await toggleTraffic();
     if (!_trafficOn || !map.getSource(LIVE_TRAFFIC_SRC)) { alert('Chưa bật được lớp Traffic (nguồn tối ưu) — kiểm tra API key VietMap Live.'); return; }
-    if (map.getZoom() < 15) map.easeTo({ zoom: 16, duration: 600 });        // vehicles only show from zoom 15
-    _set3DCars(true);
-  } finally { this.disabled = false; }
+    if (map.getZoom() < 15) map.easeTo({ zoom: 16, duration: 600 });                        // vehicles only show from zoom 15
+    _set3DCars(true, view);
+  } finally { btn.disabled = false; }
+}
+document.getElementById('btn3DCars').addEventListener('click', function() {
+  if (_cars3DOn && _carsView === '3d') _set3DCars(false); else _startCars('3d', this);
+});
+document.getElementById('btnCars2D').addEventListener('click', function() {
+  if (_cars3DOn && _carsView === '2d') _set3DCars(false); else _startCars('2d', this);
 });
 
 document.getElementById('btnEdit').addEventListener('click', async function() {
@@ -6774,6 +6784,7 @@ document.getElementById('btnMobileNav').addEventListener('click', () => {
   } else {
     _map3DMode = false; // ignore a stale localStorage flag if permission was revoked
   }
+  if (canUseTrafficLive()) document.getElementById('btnCars2D').style.display = '';
   const snapPreviewAllowed = canMapSnapshotPreview();
   if (snapPreviewAllowed) {
     document.getElementById('btnSnapPreview').style.display = '';
