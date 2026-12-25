@@ -1,6 +1,11 @@
 // map3d-cars.js — simulated 3D vehicles on the live-traffic lines (🚗 button of the 🧊 3D mode).
 //
-// Directions: VietMap draws TWO parallel links (one per direction) only for big divided roads; any other
+// One-way / two-way: the best source is the base map's own road layer (OpenMapTiles `transportation`
+// carries `oneway` = 1 | -1 | none): each live-traffic link is matched to the base road it lies on (≤ 14 m,
+// same bearing) and takes its direction rule. When the base tiles carry no `oneway` at all, or a link
+// matches no road, the heuristic below is used.
+//
+// Directions (heuristic): VietMap draws TWO parallel links (one per direction) only for big divided roads; any other
 // two-way street is ONE link. A link with a parallel opposite-direction neighbour within 30 m is one
 // carriageway (vehicles run one way along it); a link without one is a two-way street (both directions,
 // each keeping to the right). A genuinely one-way street drawn as one link cannot be told apart from a
@@ -97,14 +102,18 @@
 
   // ── lanes (one per road piece × direction) ──────────────────────────
 
-  function buildLane(path, dir, state, seed, twoWay) {
+  function buildLane(path, dir, state, seed, mode) {
     const level = levelOf(state), sp = SPEC[level], rng = mulberry32(seed);
     const len = path.len;
     if (len < 6) return null;
     // divided road (a carriageway of its own): 2 lanes centred on the link; single link carrying both
     // directions (ordinary two-way street): 1 lane per direction, to the right of the centre line
+    // mode: T/t = a two-way street on ONE link (1 lane per direction, right of the centre line);
+    //       F/R = a one-way street from the base map (2 lanes centred on the link);
+    //       d   = a guessed carriageway of a divided road (2 lanes, kept slightly right of its link)
+    const twoWay = mode === 'T' || mode === 't';
     const lanesPerDir = twoWay ? 1 : 2;
-    const bias = twoWay ? 1.7 : RIGHT_BIAS;
+    const bias = twoWay ? 1.7 : mode === 'd' ? RIGHT_BIAS : 0;
     const agents = [];
     const base = sp.speed[0] + rng() * (sp.speed[1] - sp.speed[0]);
     const dens = S.density;
@@ -135,6 +144,64 @@
     return { path, dir, level, sp, rings: agents, len, phase: rng() * 6, seed };
   }
   function pick(kind, rng) { const a = kind === 'car' ? CAR_COLORS : kind === 'bike' ? BIKE_COLORS : BUS_COLORS; return a[Math.floor(rng() * a.length)]; }
+
+  // ── one-way / two-way from the base map's roads ─────────────────────
+  // getRoads() → [{ coords: [[lng,lat],…], oneway: 1 | -1 | 0 }] (0 = two-way, ±1 = one-way along / against
+  // the line's own direction). Returns null when the data carries no one-way information at all.
+  const ROAD_MATCH_M = 14, ROAD_COS = 0.8;
+
+  function buildRoadIndex() {
+    const roads = (S.opts.getRoads && S.opts.getRoads()) || [];
+    let withOneway = 0;
+    const CELL = 30, grid = new Map();
+    for (const r of roads) {
+      if (r.oneway) withOneway++;
+      const pts = r.coords.map(c => toLocal(c[0], c[1]));
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const dx = pts[i + 1][0] - pts[i][0], dz = pts[i + 1][1] - pts[i][1], l = Math.hypot(dx, dz);
+        if (l < 0.5) continue;
+        const seg = { x0: pts[i][0], z0: pts[i][1], x1: pts[i + 1][0], z1: pts[i + 1][1], ux: dx / l, uz: dz / l, ow: r.oneway || 0 };
+        const gx0 = Math.floor(Math.min(seg.x0, seg.x1) / CELL), gx1 = Math.floor(Math.max(seg.x0, seg.x1) / CELL);
+        const gz0 = Math.floor(Math.min(seg.z0, seg.z1) / CELL), gz1 = Math.floor(Math.max(seg.z0, seg.z1) / CELL);
+        for (let gx = gx0; gx <= gx1; gx++) for (let gz = gz0; gz <= gz1; gz++) {
+          const k = gx + ':' + gz; let a = grid.get(k); if (!a) grid.set(k, a = []); a.push(seg);
+        }
+      }
+    }
+    // OpenMapTiles marks only the one-way roads; with (almost) none in view the attribute is simply absent
+    const ok = withOneway >= 5;
+    S.stats.roads = roads.length; S.stats.roadsOneway = withOneway; S.stats.roadInfo = ok;
+    return ok ? { grid, CELL } : null;
+  }
+
+  // 'two' | 'fwd' (only along the link) | 'rev' (only against it) | null (no base road matched)
+  function classifyByRoads(idx, path) {
+    const votes = { two: 0, fwd: 0, rev: 0 }, o = {};
+    for (const f of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+      at(path, path.len * f, o);
+      const cx = Math.floor(o.x / idx.CELL), cz = Math.floor(o.z / idx.CELL);
+      let best = null, bd = ROAD_MATCH_M + 1;
+      for (let dx = -1; dx <= 1; dx++) for (let dz = -1; dz <= 1; dz++) {
+        const a = idx.grid.get((cx + dx) + ':' + (cz + dz)); if (!a) continue;
+        for (const g of a) {
+          const cos = g.ux * o.ux + g.uz * o.uz;
+          if (Math.abs(cos) < ROAD_COS) continue;
+          const l2 = (g.x1 - g.x0) ** 2 + (g.z1 - g.z0) ** 2;
+          let t = l2 ? ((o.x - g.x0) * (g.x1 - g.x0) + (o.z - g.z0) * (g.z1 - g.z0)) / l2 : 0;
+          t = Math.max(0, Math.min(1, t));
+          const d = Math.hypot(o.x - (g.x0 + t * (g.x1 - g.x0)), o.z - (g.z0 + t * (g.z1 - g.z0)));
+          if (d < bd) { bd = d; best = { g, cos }; }
+        }
+      }
+      if (!best) continue;
+      if (!best.g.ow) votes.two++;
+      else votes[(best.g.ow > 0) === (best.cos > 0) ? 'fwd' : 'rev']++;
+    }
+    const n = votes.two + votes.fwd + votes.rev;
+    if (n < 2) return null;
+    const top = Object.keys(votes).sort((a, b) => votes[b] - votes[a])[0];
+    return votes[top] / n >= 0.6 ? top : null;
+  }
 
   // ── divided roads ───────────────────────────────────────────────────
   // VietMap draws TWO parallel links (one per direction) only for big roads with a wide median; every
@@ -209,16 +276,29 @@
       }
     }
     markDivided(recs);
+    // the road index costs a full query of the base tiles — reuse it for a few seconds while the frame is unchanged
+    const nowT = performance.now();
+    if (!S.roadIdx || S.roadIdx.origin !== S.origin || nowT - S.roadIdx.t > 3000) S.roadIdx = { origin: S.origin, t: nowT, idx: buildRoadIndex() };
+    const idx = S.roadIdx.idx;
+    const cnt = { two: 0, fwd: 0, rev: 0, guess: 0 };
     const wanted = new Map();
     for (const r of recs) {
-      // divided road: this link only, along its own direction (`right` state);
-      // single link: both directions — forward with `right`, backward with `left`
-      const dirs = r.divided ? [[1, r.right]] : [[1, r.right], [-1, r.left]];
+      // 1) the base map says: two-way / one-way along the link / one-way against it
+      // 2) otherwise the heuristic: a link with a parallel opposite neighbour is one carriageway of a divided
+      //    road (one way, along it); a lone link is a two-way street
+      const cls = idx ? classifyByRoads(idx, r.path) : null;
+      let dirs, mode;
+      if (cls === 'fwd') { dirs = [[1, r.right]]; mode = 'F'; cnt.fwd++; }
+      else if (cls === 'rev') { dirs = [[-1, r.left]]; mode = 'R'; cnt.rev++; }
+      else if (cls === 'two') { dirs = [[1, r.right], [-1, r.left]]; mode = 'T'; cnt.two++; }
+      else if (r.divided) { dirs = [[1, r.right]]; mode = 'd'; cnt.guess++; }
+      else { dirs = [[1, r.right], [-1, r.left]]; mode = 't'; cnt.guess++; }
       for (const [dir, state] of dirs) {
-        const key = `${r.base}|${dir}|${state}|${r.divided ? 'D' : 'T'}|${S.density}|${S.bikeShare == null ? 'a' : S.bikeShare}`;
-        if (!wanted.has(key)) wanted.set(key, { path: r.path, dir, state, twoWay: !r.divided });
+        const key = `${r.base}|${dir}|${state}|${mode}|${S.density}|${S.bikeShare == null ? 'a' : S.bikeShare}`;
+        if (!wanted.has(key)) wanted.set(key, { path: r.path, dir, state, mode });
       }
     }
+    S.stats.linkTwo = cnt.two; S.stats.linkFwd = cnt.fwd; S.stats.linkRev = cnt.rev; S.stats.linkGuess = cnt.guess;
     for (const k of [...S.lanes.keys()]) if (!wanted.has(k)) S.lanes.delete(k);
     let budget = MAX_BOX;
     for (const l of S.lanes.values()) budget -= countBoxes(l);
@@ -226,7 +306,7 @@
     const todo = [...wanted.entries()].filter(([k]) => !S.lanes.has(k)).sort((a, b) => levelOf(b[1].state) - levelOf(a[1].state));
     for (const [k, w] of todo) {
       if (budget <= 0) break;
-      const lane = buildLane(w.path, w.dir, w.state, hash(k), w.twoWay);
+      const lane = buildLane(w.path, w.dir, w.state, hash(k), w.mode);
       if (!lane) continue;
       const nb = countBoxes(lane);
       if (nb > budget) continue;
