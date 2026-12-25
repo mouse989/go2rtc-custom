@@ -9,6 +9,9 @@
 //   Map3DCars.setEnabled(bool)        turn on/off (also re-adds the layer after a style reload)
 //   Map3DCars.refresh()               traffic data changed (new tiles / 60 s refresh) or the view moved
 //
+// The same layer also draws the 3D TREES (🌳 button) — static boxes placed inside park / wood / grass
+// polygons of the base map: Map3DCars.setTrees(on) with getGreen() → [{ rings: [[ [lng,lat],… ],…] }].
+//
 // One WebGL2 draw call (instanced boxes) in a MapLibre custom layer; ≤ 24 000 boxes.
 (function (global) {
   'use strict';
@@ -35,7 +38,7 @@
   const BUS_COLORS = [[.1, .45, .8], [.1, .6, .3], [.9, .55, .1]];
 
   const S = {
-    map: null, opts: null, enabled: false, layerAdded: false,
+    map: null, opts: null, enabled: false, treesOn: false, layerAdded: false, trees: new Map(), treeBoxes: [], greenKey: '',
     origin: null,           // {lng, lat, kx, ky, merc, scale}
     lanes: new Map(),       // key → lane
     gl: null, prog: null, vao: null, instBuf: null, cubeBuf: null, loc: {},
@@ -56,6 +59,13 @@
   }
   // local metres: x east, y up, z south
   function toLocal(lng, lat) { const o = S.origin; return [(lng - o.lng) * o.kx, (o.lat - lat) * o.ky]; }
+
+  // The local-metre frame is anchored at the view centre; far from it float32 would jitter, so when
+  // the view moved > 2.5 km everything derived from the old frame is dropped and rebuilt.
+  function reanchor() {
+    const c = S.map.getCenter();
+    if (!S.origin || Math.hypot(...toLocal(c.lng, c.lat)) > 2500) { S.lanes.clear(); S.trees.clear(); setOrigin(); }
+  }
 
   function focusRadiusM(zoom) { return Math.min(2600, Math.max(450, 650 * Math.pow(2, 16 - zoom))); }
 
@@ -116,7 +126,7 @@
     const map = S.map;
     if (!map || !S.enabled) return;
     if (map.getZoom() < MIN_ZOOM) { S.lanes.clear(); return; }
-    if (!S.origin || Math.hypot(...toLocal(map.getCenter().lng, map.getCenter().lat)) > 2500) { S.lanes.clear(); setOrigin(); }
+    reanchor();
     const R = focusRadiusM(map.getZoom());
     const feats = (S.opts.getFeatures && S.opts.getFeatures()) || [];
     const wanted = new Map();
@@ -172,7 +182,7 @@
       n++;
     };
     const RED = [1, 0.12, 0.12], HEAD = [1, 0.96, 0.65], GLASS = [0.2, 0.28, 0.36], SKIN = [0.92, 0.75, 0.6];
-    for (const lane of S.lanes.values()) {
+    for (const lane of (S.enabled ? S.lanes.values() : [])) {
       const { path, dir, sp, len } = lane;
       for (const ring of lane.rings) {
         const m = ring.length;
@@ -221,7 +231,86 @@
         }
       }
     }
-    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n;
+    // trees: pre-built static boxes (already in local metres)
+    const T = S.treeBoxes;
+    for (let i = 0; i < T.length && n < MAX_BOX; i++) { I.set(T[i], n * FLOATS); n++; }
+    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n; S.stats.trees = T.length / 2;
+  }
+
+  // ── trees ───────────────────────────────────────────────────────────
+
+  function pointInRing(x, y, ring) {
+    let inside = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+      if ((yi > y) !== (yj > y) && x < (xj - xi) * (y - yi) / (yj - yi + 1e-12) + xi) inside = !inside;
+    }
+    return inside;
+  }
+  // inside the outer ring and outside every hole
+  function pointInPolygon(x, y, rings) {
+    if (!rings.length || !pointInRing(x, y, rings[0])) return false;
+    for (let h = 1; h < rings.length; h++) if (pointInRing(x, y, rings[h])) return false;
+    return true;
+  }
+  function ringAreaM2(r) {
+    let a = 0;
+    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += r[j][0] * r[i][1] - r[i][0] * r[j][1];
+    return Math.abs(a) / 2;
+  }
+  const TREE_CANOPY = [[.08, .5, .24], [.09, .64, .29], [.13, .77, .37], [.02, .47, .34], [.3, .49, .08]];
+  const TREE_MAX = 1800, TREE_PER_POLY = 260, TREE_M2_PER = 70, TREE_MIN_AREA = 350;
+
+  function treesFor(poly, key) {
+    // poly.rings: [[lng,lat],…] in local metres already
+    const rings = poly.local, outer = rings[0];
+    const area = ringAreaM2(outer);
+    if (area < TREE_MIN_AREA) return [];
+    let minX = 1e18, minZ = 1e18, maxX = -1e18, maxZ = -1e18;
+    for (const p of outer) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]); }
+    const want = Math.min(TREE_PER_POLY, Math.round(area / TREE_M2_PER));
+    const rng = mulberry32(hash(key));
+    const out = [];
+    for (let tries = 0; out.length < want && tries < want * 12; tries++) {
+      const x = minX + rng() * (maxX - minX), z = minZ + rng() * (maxZ - minZ);
+      if (!pointInPolygon(x, z, rings)) continue;
+      const h = 4 + rng() * 5, c = TREE_CANOPY[Math.floor(rng() * TREE_CANOPY.length)], k = 0.8 + rng() * 0.6;
+      out.push([x, 0, z, rng() * 3, 0.45, h * 0.45, 0.45, 0, 0.47, 0.2, 0.07]);                          // trunk
+      out.push([x, h * 0.4, z, rng() * 3, 2.6 * k, h * 0.7, 2.6 * k, 0, c[0], c[1], c[2]]);               // canopy
+    }
+    return out;
+  }
+
+  function rebuildTrees() {
+    const map = S.map;
+    if (!map || !S.treesOn) { S.treeBoxes = []; return; }
+    if (map.getZoom() < 15.5) { S.treeBoxes = []; return; }
+    reanchor();
+    const R = focusRadiusM(map.getZoom());
+    const [cx, cz] = toLocal(map.getCenter().lng, map.getCenter().lat);
+    const polys = (S.opts.getGreen && S.opts.getGreen()) || [];
+    const seen = new Set(), boxes = [];
+    for (const g of polys) {
+      if (!g.rings || !g.rings.length || g.rings[0].length < 4) continue;
+      const key = g.rings[0][0][0].toFixed(5) + ',' + g.rings[0][0][1].toFixed(5) + ':' + g.rings[0].length + ':' + g.rings.length;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      let t = S.trees.get(key);
+      if (!t) {
+        const local = g.rings.map(r => r.map(c => toLocal(c[0], c[1])));
+        t = treesFor({ local }, key);
+        S.trees.set(key, t);
+      }
+      for (let i = 0; i < t.length; i += 2) {
+        if (Math.hypot(t[i][0] - cx, t[i][2] - cz) > R) continue;
+        boxes.push(t[i], t[i + 1]);
+        if (boxes.length >= TREE_MAX * 2) break;
+      }
+      if (boxes.length >= TREE_MAX * 2) break;
+    }
+    if (S.trees.size > 3000) S.trees.clear();
+    S.treeBoxes = boxes.map(b => Float32Array.from(b));
+    S.greenKey = String(boxes.length);
   }
 
   // ── WebGL ───────────────────────────────────────────────────────────
@@ -315,7 +404,7 @@ void main() {
       S.vao = S.cubeBuf = S.instBuf = S.prog = null;
     },
     render(gl, matrixOrOpts) {
-      if (!S.enabled || !S.prog || !S.origin) return;
+      if (!wantLayer() || !S.prog || !S.origin) return;
       const map = S.map;
       if (map.getZoom() < MIN_ZOOM) return;
       const raw = Array.isArray(matrixOrOpts) || ArrayBuffer.isView(matrixOrOpts) ? matrixOrOpts
@@ -342,32 +431,44 @@ void main() {
       gl.bufferSubData(gl.ARRAY_BUFFER, 0, S.inst, 0, S.count * FLOATS);
       if (S.count > 0) gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, S.count);
       gl.bindVertexArray(null); gl.bindBuffer(gl.ARRAY_BUFFER, null);
-      if (!document.hidden) map.triggerRepaint();     // keep animating (paused while the tab is hidden)
+      if (!document.hidden && S.enabled) map.triggerRepaint();     // keep animating (paused while the tab is hidden; trees are static)
     },
   };
 
+  function wantLayer() { return S.enabled || S.treesOn; }
   function ensureLayer() {
     const map = S.map;
     if (!map || map.getLayer(LAYER)) return;
     try { map.addLayer(layer); } catch (e) { console.warn('[map3d-cars] layer unavailable:', e); }
   }
 
-  function scheduleRefresh() { clearTimeout(S.timer); S.timer = setTimeout(() => { rebuildLanes(); if (S.map) S.map.triggerRepaint(); }, 200); }
+  function syncLayer() {
+    if (!S.map) return;
+    if (wantLayer()) { ensureLayer(); return; }
+    if (S.map.getLayer(LAYER)) S.map.removeLayer(LAYER);
+  }
+
+  function scheduleRefresh() { clearTimeout(S.timer); S.timer = setTimeout(() => { if (S.enabled) rebuildLanes(); if (S.treesOn) rebuildTrees(); if (S.map) S.map.triggerRepaint(); }, 200); }
 
   const Map3DCars = {
     attach(map, opts) {
       S.map = map; S.opts = opts || {};
-      map.on('moveend', () => { if (S.enabled) scheduleRefresh(); });
-      document.addEventListener('visibilitychange', () => { if (!document.hidden && S.enabled) { S.last = 0; map.triggerRepaint(); } });
+      map.on('moveend', () => { if (S.enabled || S.treesOn) scheduleRefresh(); });
+      document.addEventListener('visibilitychange', () => { if (!document.hidden && wantLayer()) { S.last = 0; map.triggerRepaint(); } });
     },
     setEnabled(on) {
       S.enabled = !!on;
-      if (S.enabled) { ensureLayer(); setOrigin(); S.lanes.clear(); rebuildLanes(); S.last = 0; S.map.triggerRepaint(); }
-      else if (S.map && S.map.getLayer(LAYER)) { S.map.removeLayer(LAYER); }
+      if (S.enabled) { ensureLayer(); setOrigin(); S.lanes.clear(); S.trees.clear(); rebuildLanes(); if (S.treesOn) rebuildTrees(); S.last = 0; S.map.triggerRepaint(); }
+      else syncLayer();
+    },
+    setTrees(on) {
+      S.treesOn = !!on;
+      if (S.treesOn) { ensureLayer(); if (!S.origin) setOrigin(); rebuildTrees(); S.map.triggerRepaint(); }
+      else { S.treeBoxes = []; syncLayer(); }
     },
     // after setStyle() wiped the custom layer
-    restore() { if (S.enabled && S.map && !S.map.getLayer(LAYER)) { ensureLayer(); S.map.triggerRepaint(); } },
-    refresh() { if (S.enabled) scheduleRefresh(); },
+    restore() { if (wantLayer() && S.map && !S.map.getLayer(LAYER)) { ensureLayer(); S.map.triggerRepaint(); } },
+    refresh() { if (S.enabled || S.treesOn) scheduleRefresh(); },
     setDensity(v) { S.density = Math.max(0.2, Math.min(2, v)); S.lanes.clear(); if (S.enabled) rebuildLanes(); },
     setBikes(on) { S.bikesOn = !!on; S.lanes.clear(); if (S.enabled) rebuildLanes(); },
     get stats() { return Object.assign({}, S.stats); },

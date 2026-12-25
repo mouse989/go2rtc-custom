@@ -861,6 +861,7 @@ body.sb-collapsed           { --map-left:0; }
            layer/tool above (left on while e.g. Traffic/AI Event are also on). -->
       <button class="map-btn" id="btn3D" style="display:none" title="Bật/tắt chế độ xem 3D (nghiêng camera + hiển thị khối nhà)">🧊 3D</button>
       <!-- Simulated 3D vehicles on the live-traffic lines (needs 🧊 3D + the live traffic source). -->
+      <button class="map-btn" id="btn3DTrees" style="display:none" title="Cây xanh 3D trong công viên / mảng xanh của bản đồ nền (chỉ hiện khi bật 🧊 3D, zoom ≥ 15,5)">🌳 Cây</button>
       <button class="map-btn" id="btn3DCars" style="display:none" title="Xe 3D MÔ PHỎNG theo mức ùn của tile Live Traffic (minh hoạ — không phải xe thật). Tự bật 🧊 3D và 🚦 Traffic (nguồn tối ưu).">🚗 Xe 3D</button>
       <!-- Map style toggle (single button, shows current mode) -->
       <button class="map-btn" id="btnStyleToggle" title="Toggle Light / Dark map">☀ Light</button>
@@ -1858,6 +1859,7 @@ function rebuildMapLayers() {
   // custom layer gets rebuilt, so keep this with the rest rather than
   // splitting the "was 3D on" check into its own listener.
   _ensure3DBuildingsLayer();
+  _apply3DTrees();
   Map3DCars.restore();
   map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 0 });
 }
@@ -1956,9 +1958,13 @@ async function initMap(apiKey) {
 
   map.addControl(new vietmapgl.NavigationControl(), 'top-left');
   Map3D.attach(map, { getStyle: () => _currentStyle });
-  Map3DCars.attach(map, { getFeatures: _liveTrafficFeatures, getStyle: () => _currentStyle });
+  Map3DCars.attach(map, { getFeatures: _liveTrafficFeatures, getGreen: _greenPolygons, getStyle: () => _currentStyle });
   // new/refreshed live-traffic tiles → rebuild the vehicles of the pieces whose level changed
-  map.on('sourcedata', e => { if (_cars3DOn && e.sourceId === LIVE_TRAFFIC_SRC && e.isSourceLoaded) Map3DCars.refresh(); });
+  map.on('sourcedata', e => {
+    if (!e.isSourceLoaded) return;
+    if (_cars3DOn && e.sourceId === LIVE_TRAFFIC_SRC) Map3DCars.refresh();
+    else if (_map3DMode && _trees3DOn && e.sourceId === _baseVectorSourceId()) Map3DCars.refresh();   // base tiles arrived → trees
+  });
   map.addControl(new vietmapgl.ScaleControl({ unit:'metric' }), 'bottom-right');
   map.addControl(new vietmapgl.AttributionControl({ compact:true }), 'bottom-right');
 
@@ -3220,6 +3226,7 @@ document.getElementById('btn3D').addEventListener('click', function() {
   this.classList.toggle('active', _map3DMode);
   localStorage.setItem('map_3d_mode', _map3DMode ? '1' : '0');
   if (!_map3DMode && _cars3DOn) _set3DCars(false);
+  setTimeout(_apply3DTrees, 0);
   if (map) {
     map.easeTo({ pitch: _map3DMode ? MAP_3D_PITCH : 0, duration: 500 });
     _ensure3DBuildingsLayer(); // no-op if already added
@@ -3227,6 +3234,40 @@ document.getElementById('btn3D').addEventListener('click', function() {
       map.setLayoutProperty(MAP_3D_BUILDINGS_LAYER, 'visibility', _map3DMode && !Map3D.usingDataset ? 'visible' : 'none');
     }
   }
+});
+
+// ── 🌳 Cây 3D: boxes inside the park / wood / grass polygons of the base map's vector tiles ──
+let _trees3DOn = localStorage.getItem('map_3d_trees') !== '0';
+function _baseVectorSourceId() {
+  const sources = (map.getStyle() || {}).sources || {};
+  if (sources.openmaptiles && sources.openmaptiles.type === 'vector') return 'openmaptiles';
+  return Object.keys(sources).find(id => sources[id].type === 'vector' && id !== LIVE_TRAFFIC_SRC && !_trafficSourceIds.includes(id));
+}
+function _greenPolygons() {
+  try {
+    const sid = map && _baseVectorSourceId();
+    if (!sid) return [];
+    const out = [];
+    const add = feats => feats.forEach(f => {
+      const g = f.geometry;
+      if (g.type === 'Polygon') out.push({ rings: g.coordinates });
+      else if (g.type === 'MultiPolygon') g.coordinates.forEach(p => out.push({ rings: p }));
+    });
+    add(map.querySourceFeatures(sid, { sourceLayer: 'park' }));
+    add(map.querySourceFeatures(sid, { sourceLayer: 'landcover', filter: ['in', 'class', 'wood', 'grass'] }));
+    add(map.querySourceFeatures(sid, { sourceLayer: 'landuse', filter: ['in', 'class', 'park', 'garden', 'recreation_ground', 'village_green', 'playground'] }));
+    return out;
+  } catch (_) { return []; }
+}
+function _apply3DTrees() {
+  const on = !!map && _map3DMode && _trees3DOn;
+  document.getElementById('btn3DTrees').classList.toggle('active', on);
+  Map3DCars.setTrees(on);
+}
+document.getElementById('btn3DTrees').addEventListener('click', function() {
+  _trees3DOn = !_trees3DOn;
+  localStorage.setItem('map_3d_trees', _trees3DOn ? '1' : '0');
+  if (_trees3DOn && !_map3DMode) document.getElementById('btn3D').click(); else _apply3DTrees();
 });
 
 // ── 🚗 Xe 3D (simulated vehicles on the live-traffic tile lines) ──
@@ -6594,6 +6635,7 @@ document.getElementById('btnMobileNav').addEventListener('click', () => {
   }
   if (canMap3D()) {
     document.getElementById('btn3D').style.display = '';
+    document.getElementById('btn3DTrees').style.display = '';
     if (canUseTrafficLive()) document.getElementById('btn3DCars').style.display = '';
     document.getElementById('btn3D').classList.toggle('active', _map3DMode);
   } else {
