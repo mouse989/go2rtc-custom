@@ -50,7 +50,7 @@
     lanes: new Map(),       // key → lane
     gl: null, prog: null, vao: null, instBuf: null, cubeBuf: null, loc: {},
     inst: new Float32Array(MAX_BOX * FLOATS), count: 0,
-    last: 0, simT: 0, rng: 1, density: 1, bikesOn: true, timer: null, stats: { lanes: 0, vehicles: 0, boxes: 0 },
+    last: 0, simT: 0, rng: 1, density: 1, bikeShare: null, timer: null, stats: { lanes: 0, vehicles: 0, boxes: 0, cars: 0, bikes: 0, buses: 0 },
   };
 
   function mulberry32(a) { return function () { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
@@ -123,9 +123,14 @@
       agents.push(ring);
     };
     const len100 = len / 100;
+    // Motorbike share: the car + motorbike total stays what the level asks for; only the split changes.
+    // bikeShare = null → the natural mix of the level table; 0…1 → that fraction of (cars + bikes) are bikes.
+    const cars0 = len100 * sp.cars * lanesPerDir, bikes0 = len100 * sp.bikes, total0 = cars0 + bikes0;
+    const bikesTotal = S.bikeShare == null ? bikes0 : total0 * S.bikeShare;
+    const carsTotal = S.bikeShare == null ? cars0 : total0 * (1 - S.bikeShare);
     // the link is the centre line of ONE carriageway: car lanes spread around it, bikes keep to its right edge
-    for (let l = 0; l < lanesPerDir; l++) addRing('car', len100 * sp.cars, 4.4, (l - (lanesPerDir - 1) / 2) * 2.8 + bias, 1);
-    if (S.bikesOn) addRing('bike', len100 * sp.bikes, 1.9, (lanesPerDir - 1) / 2 * 2.8 + 2.0 + bias, 1.05);
+    for (let l = 0; l < lanesPerDir; l++) addRing('car', carsTotal / lanesPerDir, 4.4, (l - (lanesPerDir - 1) / 2) * 2.8 + bias, 1);
+    if (bikesTotal > 0) addRing('bike', bikesTotal, 1.9, (lanesPerDir - 1) / 2 * 2.8 + 2.0 + bias, 1.05);
     addRing('bus', Math.min(4, len100 * sp.buses), 10.5, (lanesPerDir - 1) / 2 * 2.8 + bias, 0.9);
     return { path, dir, level, sp, rings: agents, len, phase: rng() * 6, seed };
   }
@@ -210,7 +215,7 @@
       // single link: both directions — forward with `right`, backward with `left`
       const dirs = r.divided ? [[1, r.right]] : [[1, r.right], [-1, r.left]];
       for (const [dir, state] of dirs) {
-        const key = `${r.base}|${dir}|${state}|${r.divided ? 'D' : 'T'}|${S.density}|${S.bikesOn ? 1 : 0}`;
+        const key = `${r.base}|${dir}|${state}|${r.divided ? 'D' : 'T'}|${S.density}|${S.bikeShare == null ? 'a' : S.bikeShare}`;
         if (!wanted.has(key)) wanted.set(key, { path: r.path, dir, state, twoWay: !r.divided });
       }
     }
@@ -239,7 +244,7 @@
   function step(dt) {
     S.simT += dt;
     const t = S.simT;
-    let n = 0, vehicles = 0;
+    let n = 0, vehicles = 0, nCar = 0, nBike = 0, nBus = 0;
     const I = S.inst;
     const push = (x, y, z, yaw, sx, sy, sz, em, c) => {
       if (n >= MAX_BOX) return;
@@ -280,6 +285,7 @@
           const yaw = Math.atan2(-uz, ux);
           const brake = a.mf < 0.35 ? Math.max(sp.brake, 1.4) : sp.brake;
           vehicles++;
+          if (a.kind === 'car') nCar++; else if (a.kind === 'bike') nBike++; else nBus++;
           if (a.kind === 'car') {
             push(px, 0.25, pz, yaw, 4.4, 0.75, 1.8, 0, a.color);
             push(px - ux * 0.3, 1.0, pz - uz * 0.3, yaw, 2.3, 0.62, 1.6, 0, GLASS);
@@ -300,7 +306,7 @@
     // trees: pre-built static boxes (already in local metres)
     const T = S.treeBoxes;
     for (let i = 0; i < T.length && n < MAX_BOX; i++) { I.set(T[i], n * FLOATS); n++; }
-    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n;
+    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n; S.stats.cars = nCar; S.stats.bikes = nBike; S.stats.buses = nBus;
   }
 
   // ── trees ───────────────────────────────────────────────────────────
@@ -531,7 +537,8 @@ void main() {
     restore() { if (wantLayer() && S.map && !S.map.getLayer(LAYER)) { ensureLayer(); S.map.triggerRepaint(); } },
     refresh() { if (S.enabled || S.treesOn) scheduleRefresh(); },
     setDensity(v) { S.density = Math.max(0.05, Math.min(1.5, v)); S.lanes.clear(); if (S.enabled) rebuildLanes(); },
-    setBikes(on) { S.bikesOn = !!on; S.lanes.clear(); if (S.enabled) rebuildLanes(); },
+    // share of motorbikes among (cars + motorbikes): null = natural mix of the level table, else 0…1
+    setBikeShare(v) { S.bikeShare = v == null ? null : Math.max(0, Math.min(1, v)); S.lanes.clear(); if (S.enabled) rebuildLanes(); },
     get stats() { return Object.assign({}, S.stats); },
     levelOf, _state: S, _step: step, _rebuild: rebuildLanes,
   };

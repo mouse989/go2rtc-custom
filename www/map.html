@@ -869,7 +869,13 @@ body.sb-collapsed           { --map-left:0; }
             <option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option>
             <option value="0.25">25%</option><option value="0.1">10%</option><option value="0.05">5%</option>
           </select></label>
-        <label style="white-space:nowrap"><input type="checkbox" id="cars3dBikes" checked style="width:auto"> xe máy</label>
+        <label title="Xe máy chiếm bao nhiêu % trong tổng (ô tô + xe máy). Tổng số xe vẫn theo mức ùn và 'Mật độ xe'; chỉ tỉ lệ giữa xe máy và ô tô thay đổi.">Xe máy chiếm
+          <select id="cars3dBikeShare" style="font-size:.72rem;padding:.1rem .2rem">
+            <option value="auto">tự động (theo mức ùn)</option>
+            <option value="0">0%</option><option value="0.1">10%</option><option value="0.25">25%</option>
+            <option value="0.4">40%</option><option value="0.5">50%</option><option value="0.6">60%</option>
+            <option value="0.75">75%</option><option value="0.9">90%</option><option value="1">100%</option>
+          </select> tổng ô tô + xe máy</label>
         <span id="cars3dCount" style="flex-basis:100%"></span>
       </div>
       <!-- Map style toggle (single button, shows current mode) -->
@@ -3338,22 +3344,26 @@ function _liveTrafficFeatures() {
 function _applyCarsOpts() {
   const d = parseFloat(document.getElementById('cars3dDensity').value) || 1;
   localStorage.setItem('map_3d_cars_density', String(d));
-  localStorage.setItem('map_3d_cars_bikes', document.getElementById('cars3dBikes').checked ? '1' : '0');
-  Map3DCars.setBikes(document.getElementById('cars3dBikes').checked);
+  const bs = document.getElementById('cars3dBikeShare').value;
+  localStorage.setItem('map_3d_cars_bikeshare', bs);
+  Map3DCars.setBikeShare(bs === 'auto' ? null : parseFloat(bs));
   Map3DCars.setDensity(d);
   _updateCarsCount();
 }
 function _updateCarsCount() {
   const st = Map3DCars.stats;
-  document.getElementById('cars3dCount').textContent = _cars3DOn ? `${st.vehicles.toLocaleString('vi-VN')} xe · ${st.boxes.toLocaleString('vi-VN')} khối` : '';
+  const pct = (n, t) => t ? Math.round(100 * n / t) + '%' : '0%';
+  const cb = st.cars + st.bikes;
+  document.getElementById('cars3dCount').textContent = _cars3DOn
+    ? `${st.vehicles.toLocaleString('vi-VN')} xe (xe máy ${pct(st.bikes, cb)} · ô tô ${pct(st.cars, cb)} · buýt ${st.buses}) · ${st.boxes.toLocaleString('vi-VN')} khối` : '';
 }
 setInterval(() => { if (_cars3DOn) _updateCarsCount(); }, 1500);
 document.getElementById('cars3dDensity').addEventListener('change', _applyCarsOpts);
-document.getElementById('cars3dBikes').addEventListener('change', _applyCarsOpts);
+document.getElementById('cars3dBikeShare').addEventListener('change', _applyCarsOpts);
 (function () {   // restore the saved choices (before the first enable)
-  const d = localStorage.getItem('map_3d_cars_density'), b = localStorage.getItem('map_3d_cars_bikes');
+  const d = localStorage.getItem('map_3d_cars_density'), b = localStorage.getItem('map_3d_cars_bikeshare');
   if (d && [...document.getElementById('cars3dDensity').options].some(o => o.value === d)) document.getElementById('cars3dDensity').value = d;
-  if (b === '0') document.getElementById('cars3dBikes').checked = false;
+  if (b && [...document.getElementById('cars3dBikeShare').options].some(o => o.value === b)) document.getElementById('cars3dBikeShare').value = b;
 })();
 function _set3DCars(on) {
   _cars3DOn = !!on;
