@@ -32,7 +32,6 @@
   const FLOATS = 11;              // x y z yaw | sx sy sz emissive | r g b
   const MIN_ZOOM = 15;
   const MAX_FRAME_DT = 0.1;
-  const RIGHT_BIAS = 1.5;         // m: keep to the right of the link line, so two parallel links (the two carriageways) never share a lane
 
   // Doc §4.2 levels. speed in m/s; per-lane/direction densities per 100 m.
   const SPEC = {
@@ -106,14 +105,16 @@
     const level = levelOf(state), sp = SPEC[level], rng = mulberry32(seed);
     const len = path.len;
     if (len < 6) return null;
-    // divided road (a carriageway of its own): 2 lanes centred on the link; single link carrying both
-    // directions (ordinary two-way street): 1 lane per direction, to the right of the centre line
-    // mode: T/t = a two-way street on ONE link (1 lane per direction, right of the centre line);
-    //       F/R = a one-way street from the base map (2 lanes centred on the link);
-    //       d   = a guessed carriageway of a divided road (2 lanes, kept slightly right of its link)
+    // The link IS the drawn road: vehicles run along its centre line, within ±2.5 m, so they sit on the
+    // road drawn underneath instead of beside it.
+    //   F/R/d = one carriageway (one way): two car lanes at ±1.6 m, motorbikes down the middle, buses on the right lane
+    //   T/t   = a two-way street on ONE link: each direction keeps a hair to its right (cars 1.1 m, bikes 2.3 m),
+    //           the minimum that keeps the two directions from driving through each other
     const twoWay = mode === 'T' || mode === 't';
     const lanesPerDir = twoWay ? 1 : 2;
-    const bias = twoWay ? 1.7 : mode === 'd' ? RIGHT_BIAS : 0;
+    const carOff = twoWay ? [1.1] : [-1.6, 1.6];
+    const bikeOff = twoWay ? 2.3 : 0;
+    const busOff = twoWay ? 1.1 : 1.6;
     const agents = [];
     const base = sp.speed[0] + rng() * (sp.speed[1] - sp.speed[0]);
     const dens = S.density;
@@ -126,7 +127,7 @@
       for (let i = 0; i < n; i++) {
         ring.push({
           kind, d: (i + 0.25 + rng() * 0.4) * step, len: length, gap: sp.gap * (kind === 'bike' ? 0.55 : 1), lane: laneOff, v: base * speedMul * (0.92 + rng() * 0.16),
-          off: laneOff + (rng() - 0.5) * sp.weave * (kind === 'bike' ? 1 : 0.3), color: pick(kind, rng),
+          off: laneOff + (rng() - 0.5) * Math.min(sp.weave, 0.7) * (kind === 'bike' ? 1 : 0.3), color: pick(kind, rng),
         });
       }
       agents.push(ring);
@@ -137,10 +138,9 @@
     const cars0 = len100 * sp.cars * lanesPerDir, bikes0 = len100 * sp.bikes, total0 = cars0 + bikes0;
     const bikesTotal = S.bikeShare == null ? bikes0 : total0 * S.bikeShare;
     const carsTotal = S.bikeShare == null ? cars0 : total0 * (1 - S.bikeShare);
-    // the link is the centre line of ONE carriageway: car lanes spread around it, bikes keep to its right edge
-    for (let l = 0; l < lanesPerDir; l++) addRing('car', carsTotal / lanesPerDir, 4.4, (l - (lanesPerDir - 1) / 2) * 2.8 + bias, 1);
-    if (bikesTotal > 0) addRing('bike', bikesTotal, 1.9, (lanesPerDir - 1) / 2 * 2.8 + 2.0 + bias, 1.05);
-    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, (lanesPerDir - 1) / 2 * 2.8 + bias, 0.9);
+    for (let l = 0; l < lanesPerDir; l++) addRing('car', carsTotal / lanesPerDir, 4.4, carOff[l], 1);
+    if (bikesTotal > 0) addRing('bike', bikesTotal, 1.9, bikeOff, 1.05);
+    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, busOff, 0.9);
     return { path, dir, level, sp, rings: agents, len, phase: rng() * 6, seed };
   }
   function pick(kind, rng) { const a = kind === 'car' ? CAR_COLORS : kind === 'bike' ? BIKE_COLORS : BUS_COLORS; return a[Math.floor(rng() * a.length)]; }
