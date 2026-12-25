@@ -1,5 +1,11 @@
 // map3d-cars.js — simulated 3D vehicles on the live-traffic lines (🚗 button of the 🧊 3D mode).
 //
+// Directions: VietMap draws TWO parallel links (one per direction) only for big divided roads; any other
+// two-way street is ONE link. A link with a parallel opposite-direction neighbour within 30 m is one
+// carriageway (vehicles run one way along it); a link without one is a two-way street (both directions,
+// each keeping to the right). A genuinely one-way street drawn as one link cannot be told apart from a
+// two-way one with this data, so it also gets traffic both ways.
+//
 // IMPORTANT: this is an ILLUSTRATION driven by the jam level of each road piece (1 free … 5 standstill).
 // The number, position and speed of the vehicles are invented from the level — they are NOT counted
 // vehicles. map.html shows a permanent notice while it is on.
@@ -39,7 +45,7 @@
   const BUS_COLORS = [[.1, .45, .8], [.1, .6, .3], [.9, .55, .1]];
 
   const S = {
-    map: null, opts: null, enabled: false, treesOn: false, layerAdded: false, trees: new Map(), treeBoxes: [], greenKey: '',
+    map: null, opts: null, enabled: false, treesOn: false, layerAdded: false, treeBoxes: [],
     origin: null,           // {lng, lat, kx, ky, merc, scale}
     lanes: new Map(),       // key → lane
     gl: null, prog: null, vao: null, instBuf: null, cubeBuf: null, loc: {},
@@ -65,7 +71,7 @@
   // the view moved > 2.5 km everything derived from the old frame is dropped and rebuilt.
   function reanchor() {
     const c = S.map.getCenter();
-    if (!S.origin || Math.hypot(...toLocal(c.lng, c.lat)) > 2500) { S.lanes.clear(); S.trees.clear(); setOrigin(); }
+    if (!S.origin || Math.hypot(...toLocal(c.lng, c.lat)) > 2500) { S.lanes.clear(); setOrigin(); }
   }
 
   function focusRadiusM(zoom) { return Math.min(2600, Math.max(450, 650 * Math.pow(2, 16 - zoom))); }
@@ -91,17 +97,20 @@
 
   // ── lanes (one per road piece × direction) ──────────────────────────
 
-  function buildLane(path, dir, state, seed) {
+  function buildLane(path, dir, state, seed, twoWay) {
     const level = levelOf(state), sp = SPEC[level], rng = mulberry32(seed);
     const len = path.len;
     if (len < 6) return null;
-    const lanesPerDir = 2;
+    // divided road (a carriageway of its own): 2 lanes centred on the link; single link carrying both
+    // directions (ordinary two-way street): 1 lane per direction, to the right of the centre line
+    const lanesPerDir = twoWay ? 1 : 2;
+    const bias = twoWay ? 1.7 : RIGHT_BIAS;
     const agents = [];
     const base = sp.speed[0] + rng() * (sp.speed[1] - sp.speed[0]);
     const dens = S.density;
     const addRing = (kind, count, length, laneOff, speedMul) => {
       const fit = Math.max(1, Math.floor(len / (length + sp.gap * (kind === 'bike' ? 0.55 : 1))));
-      const n = Math.min(fit, Math.max(0, Math.round(count * dens)));
+      const n = Math.min(fit, Math.max(0, Math.floor(count * dens + rng())));   // random rounding keeps low densities honest
       if (!n) return;
       const step = len / n;
       const ring = [];
@@ -115,12 +124,56 @@
     };
     const len100 = len / 100;
     // the link is the centre line of ONE carriageway: car lanes spread around it, bikes keep to its right edge
-    for (let l = 0; l < lanesPerDir; l++) addRing('car', len100 * sp.cars, 4.4, (l - (lanesPerDir - 1) / 2) * 2.8 + RIGHT_BIAS, 1);
-    if (S.bikesOn) addRing('bike', len100 * sp.bikes, 1.9, (lanesPerDir - 1) / 2 * 2.8 + 2.0 + RIGHT_BIAS, 1.05);
-    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, (lanesPerDir - 1) / 2 * 2.8 + RIGHT_BIAS, 0.9);
+    for (let l = 0; l < lanesPerDir; l++) addRing('car', len100 * sp.cars, 4.4, (l - (lanesPerDir - 1) / 2) * 2.8 + bias, 1);
+    if (S.bikesOn) addRing('bike', len100 * sp.bikes, 1.9, (lanesPerDir - 1) / 2 * 2.8 + 2.0 + bias, 1.05);
+    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, (lanesPerDir - 1) / 2 * 2.8 + bias, 0.9);
     return { path, dir, level, sp, rings: agents, len, phase: rng() * 6, seed };
   }
   function pick(kind, rng) { const a = kind === 'car' ? CAR_COLORS : kind === 'bike' ? BIKE_COLORS : BUS_COLORS; return a[Math.floor(rng() * a.length)]; }
+
+  // ── divided roads ───────────────────────────────────────────────────
+  // VietMap draws TWO parallel links (one per direction) only for big roads with a wide median; every
+  // other two-way street is a SINGLE link. A link that has a parallel, opposite-direction neighbour
+  // within PAIR_M metres is therefore one carriageway of a divided road (traffic one way only); a link
+  // without such a partner is treated as a two-way street (traffic in both directions, keeping right).
+  const PAIR_M = 30, PAIR_DOT = -0.6;
+
+  function markDivided(recs) {
+    const CELL = 40, grid = new Map();
+    const cellKey = (x, z) => Math.floor(x / CELL) + ':' + Math.floor(z / CELL);
+    recs.forEach((r, idx) => {
+      const { pts } = r.path;
+      for (let i = 0; i + 1 < pts.length; i++) {
+        const dx = pts[i + 1][0] - pts[i][0], dz = pts[i + 1][1] - pts[i][1], l = Math.hypot(dx, dz);
+        if (l < 0.5) continue;
+        const n = Math.max(1, Math.ceil(l / 12));
+        for (let k = 0; k <= n; k++) {
+          const x = pts[i][0] + dx * k / n, z = pts[i][1] + dz * k / n, key = cellKey(x, z);
+          let a = grid.get(key); if (!a) grid.set(key, a = []);
+          a.push({ idx, x, z, ux: dx / l, uz: dz / l });
+        }
+      }
+    });
+    const o = {};
+    recs.forEach((r, idx) => {
+      let hits = 0, tests = 0;
+      for (const f of [0.2, 0.4, 0.6, 0.8]) {
+        at(r.path, r.path.len * f, o);
+        tests++;
+        const cx = Math.floor(o.x / CELL), cz = Math.floor(o.z / CELL);
+        let found = false;
+        for (let dx = -1; dx <= 1 && !found; dx++) for (let dz = -1; dz <= 1 && !found; dz++) {
+          const a = grid.get((cx + dx) + ':' + (cz + dz)); if (!a) continue;
+          for (const e of a) {
+            if (e.idx === idx) continue;
+            if (Math.hypot(e.x - o.x, e.z - o.z) <= PAIR_M && e.ux * o.ux + e.uz * o.uz < PAIR_DOT) { found = true; break; }
+          }
+        }
+        if (found) hits++;
+      }
+      r.divided = hits >= 2 && r.path.len >= 15;
+    });
+  }
 
   // ── data → lanes (incremental: untouched pieces keep their vehicles) ─
 
@@ -131,25 +184,34 @@
     reanchor();
     const R = focusRadiusM(map.getZoom());
     const feats = (S.opts.getFeatures && S.opts.getFeatures()) || [];
-    const wanted = new Map();
+    const [cx, cz] = toLocal(map.getCenter().lng, map.getCenter().lat);
+    const recs = [], seen = new Set();
     for (const f of feats) {
       const g = f.geometry; if (!g) continue;
       const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
       const right = +f.properties.right || 0;
+      const left = f.properties.left == null ? right : (+f.properties.left || 0);
       for (const ln of lines) {
         if (ln.length < 2) continue;
         const c0 = toLocal(ln[0][0], ln[0][1]);
         const mid = toLocal(ln[ln.length >> 1][0], ln[ln.length >> 1][1]);
-        const [cx, cz] = toLocal(map.getCenter().lng, map.getCenter().lat);
         if (Math.hypot(mid[0] - cx, mid[1] - cz) > R && Math.hypot(c0[0] - cx, c0[1] - cz) > R) continue;
         const k0 = ln[0], k1 = ln[ln.length - 1];
         const base = `${k0[0].toFixed(5)},${k0[1].toFixed(5)}>${k1[0].toFixed(5)},${k1[1].toFixed(5)}:${ln.length}`;
-        // Each line is ONE carriageway: traffic runs along the line's own direction with its `right`
-        // state, and a two-way road comes as two parallel lines (VietMap), so `left` is not used.
-        for (const [dir, state] of [[1, right]]) {
-          const key = `${base}|${dir}|${state}|${S.density}|${S.bikesOn ? 1 : 0}`;
-          if (!wanted.has(key)) wanted.set(key, { ln, dir, state });
-        }
+        if (seen.has(base + '|' + right + '|' + left)) continue;      // same piece from two tiles
+        seen.add(base + '|' + right + '|' + left);
+        recs.push({ ln, base, right, left, path: pathOf(ln) });
+      }
+    }
+    markDivided(recs);
+    const wanted = new Map();
+    for (const r of recs) {
+      // divided road: this link only, along its own direction (`right` state);
+      // single link: both directions — forward with `right`, backward with `left`
+      const dirs = r.divided ? [[1, r.right]] : [[1, r.right], [-1, r.left]];
+      for (const [dir, state] of dirs) {
+        const key = `${r.base}|${dir}|${state}|${r.divided ? 'D' : 'T'}|${S.density}|${S.bikesOn ? 1 : 0}`;
+        if (!wanted.has(key)) wanted.set(key, { path: r.path, dir, state, twoWay: !r.divided });
       }
     }
     for (const k of [...S.lanes.keys()]) if (!wanted.has(k)) S.lanes.delete(k);
@@ -159,7 +221,7 @@
     const todo = [...wanted.entries()].filter(([k]) => !S.lanes.has(k)).sort((a, b) => levelOf(b[1].state) - levelOf(a[1].state));
     for (const [k, w] of todo) {
       if (budget <= 0) break;
-      const lane = buildLane(pathOf(w.ln), w.dir, w.state, hash(k));
+      const lane = buildLane(w.path, w.dir, w.state, hash(k), w.twoWay);
       if (!lane) continue;
       const nb = countBoxes(lane);
       if (nb > budget) continue;
@@ -238,10 +300,13 @@
     // trees: pre-built static boxes (already in local metres)
     const T = S.treeBoxes;
     for (let i = 0; i < T.length && n < MAX_BOX; i++) { I.set(T[i], n * FLOATS); n++; }
-    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n; S.stats.trees = T.length / 2;
+    S.count = n; S.stats.vehicles = vehicles; S.stats.boxes = n;
   }
 
   // ── trees ───────────────────────────────────────────────────────────
+  // Trees sit on a WORLD-FIXED jittered grid (8 m cells, ~55 % filled) and are generated only for the
+  // part of each green polygon inside the view window — so a huge park or a tile-sized wood still gets
+  // dense trees where you look, and they do not move or flicker while panning.
 
   function pointInRing(x, y, ring) {
     let inside = false;
@@ -257,64 +322,56 @@
     for (let h = 1; h < rings.length; h++) if (pointInRing(x, y, rings[h])) return false;
     return true;
   }
-  function ringAreaM2(r) {
-    let a = 0;
-    for (let i = 0, j = r.length - 1; i < r.length; j = i++) a += r[j][0] * r[i][1] - r[i][0] * r[j][1];
-    return Math.abs(a) / 2;
-  }
   const TREE_CANOPY = [[.08, .5, .24], [.09, .64, .29], [.13, .77, .37], [.02, .47, .34], [.3, .49, .08]];
-  const TREE_MAX = 1800, TREE_PER_POLY = 260, TREE_M2_PER = 70, TREE_MIN_AREA = 350;
-
-  function treesFor(poly, key) {
-    // poly.rings: [[lng,lat],…] in local metres already
-    const rings = poly.local, outer = rings[0];
-    const area = ringAreaM2(outer);
-    if (area < TREE_MIN_AREA) return [];
-    let minX = 1e18, minZ = 1e18, maxX = -1e18, maxZ = -1e18;
-    for (const p of outer) { minX = Math.min(minX, p[0]); maxX = Math.max(maxX, p[0]); minZ = Math.min(minZ, p[1]); maxZ = Math.max(maxZ, p[1]); }
-    const want = Math.min(TREE_PER_POLY, Math.round(area / TREE_M2_PER));
-    const rng = mulberry32(hash(key));
-    const out = [];
-    for (let tries = 0; out.length < want && tries < want * 12; tries++) {
-      const x = minX + rng() * (maxX - minX), z = minZ + rng() * (maxZ - minZ);
-      if (!pointInPolygon(x, z, rings)) continue;
-      const h = 4 + rng() * 5, c = TREE_CANOPY[Math.floor(rng() * TREE_CANOPY.length)], k = 0.8 + rng() * 0.6;
-      out.push([x, 0, z, rng() * 3, 0.45, h * 0.45, 0.45, 0, 0.47, 0.2, 0.07]);                          // trunk
-      out.push([x, h * 0.4, z, rng() * 3, 2.6 * k, h * 0.7, 2.6 * k, 0, c[0], c[1], c[2]]);               // canopy
-    }
-    return out;
-  }
+  const TREE_MAX = 1800, TREE_MIN_AREA_M2 = 350, TREE_CELL_M = 8, TREE_FILL = 0.55;
+  function hash2(i, j) { let h = Math.imul(i, 374761393) ^ Math.imul(j, 668265263); h = Math.imul(h ^ (h >>> 13), 1274126177); return (h ^ (h >>> 16)) >>> 0; }
 
   function rebuildTrees() {
     const map = S.map;
-    if (!map || !S.treesOn) { S.treeBoxes = []; return; }
-    if (map.getZoom() < 15.5) { S.treeBoxes = []; return; }
+    if (!map || !S.treesOn || map.getZoom() < 15.5) { S.treeBoxes = []; S.stats.trees = 0; S.stats.greenPolys = 0; return; }
     reanchor();
-    const R = focusRadiusM(map.getZoom());
-    const [cx, cz] = toLocal(map.getCenter().lng, map.getCenter().lat);
+    const c = map.getCenter(), o = S.origin;
+    const Rt = Math.min(focusRadiusM(map.getZoom()), 700);
+    const west = c.lng - Rt / o.kx, east = c.lng + Rt / o.kx, south = c.lat - Rt / o.ky, north = c.lat + Rt / o.ky;
+    const dLat = TREE_CELL_M / 110574, dLng = TREE_CELL_M / (111320 * Math.cos(10.8 * Math.PI / 180));
     const polys = (S.opts.getGreen && S.opts.getGreen()) || [];
-    const seen = new Set(), boxes = [];
+    const seen = new Set(), cand = [];
+    let used = 0;
     for (const g of polys) {
-      if (!g.rings || !g.rings.length || g.rings[0].length < 4) continue;
-      const key = g.rings[0][0][0].toFixed(5) + ',' + g.rings[0][0][1].toFixed(5) + ':' + g.rings[0].length + ':' + g.rings.length;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      let t = S.trees.get(key);
-      if (!t) {
-        const local = g.rings.map(r => r.map(c => toLocal(c[0], c[1])));
-        t = treesFor({ local }, key);
-        S.trees.set(key, t);
+      const outer = g.rings && g.rings[0];
+      if (!outer || outer.length < 4) continue;
+      let x0 = 1e9, x1 = -1e9, y0 = 1e9, y1 = -1e9;
+      for (const p of outer) { x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+      if (x1 < west || x0 > east || y1 < south || y0 > north) continue;
+      if ((x1 - x0) * o.kx * (y1 - y0) * o.ky < TREE_MIN_AREA_M2) continue;          // bbox smaller than the minimum → skip
+      used++;
+      const i0 = Math.floor(Math.max(x0, west) / dLng), i1 = Math.floor(Math.min(x1, east) / dLng);
+      const j0 = Math.floor(Math.max(y0, south) / dLat), j1 = Math.floor(Math.min(y1, north) / dLat);
+      for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+        const key = i + ':' + j;
+        if (seen.has(key)) continue;
+        const r = mulberry32(hash2(i, j));
+        if (r() > TREE_FILL) continue;
+        const lng = (i + 0.15 + 0.7 * r()) * dLng, lat = (j + 0.15 + 0.7 * r()) * dLat;
+        if (!pointInPolygon(lng, lat, g.rings)) continue;
+        seen.add(key);
+        cand.push({ lng, lat, r1: r(), r2: r(), r3: r() });
       }
-      for (let i = 0; i < t.length; i += 2) {
-        if (Math.hypot(t[i][0] - cx, t[i][2] - cz) > R) continue;
-        boxes.push(t[i], t[i + 1]);
-        if (boxes.length >= TREE_MAX * 2) break;
-      }
-      if (boxes.length >= TREE_MAX * 2) break;
     }
-    if (S.trees.size > 3000) S.trees.clear();
-    S.treeBoxes = boxes.map(b => Float32Array.from(b));
-    S.greenKey = String(boxes.length);
+    // nearest to the view centre first when over budget
+    if (cand.length > TREE_MAX) {
+      for (const t of cand) t.d = Math.hypot((t.lng - c.lng) * o.kx, (t.lat - c.lat) * o.ky);
+      cand.sort((a, b) => a.d - b.d); cand.length = TREE_MAX;
+    }
+    const boxes = [];
+    for (const t of cand) {
+      const [x, z] = toLocal(t.lng, t.lat);
+      const h = 4 + t.r1 * 5, col = TREE_CANOPY[Math.floor(t.r2 * TREE_CANOPY.length)], k = 0.8 + t.r3 * 0.6;
+      boxes.push(Float32Array.of(x, 0, z, t.r1 * 3, 0.45, h * 0.45, 0.45, 0, 0.47, 0.2, 0.07));                       // trunk
+      boxes.push(Float32Array.of(x, h * 0.4, z, t.r2 * 3, 2.6 * k, h * 0.7, 2.6 * k, 0, col[0], col[1], col[2]));       // canopy
+    }
+    S.treeBoxes = boxes;
+    S.stats.trees = cand.length; S.stats.greenPolys = used;
   }
 
   // ── WebGL ───────────────────────────────────────────────────────────
@@ -462,7 +519,7 @@ void main() {
     },
     setEnabled(on) {
       S.enabled = !!on;
-      if (S.enabled) { ensureLayer(); setOrigin(); S.lanes.clear(); S.trees.clear(); rebuildLanes(); if (S.treesOn) rebuildTrees(); S.last = 0; S.map.triggerRepaint(); }
+      if (S.enabled) { ensureLayer(); setOrigin(); S.lanes.clear(); rebuildLanes(); if (S.treesOn) rebuildTrees(); S.last = 0; S.map.triggerRepaint(); }
       else syncLayer();
     },
     setTrees(on) {
@@ -473,7 +530,7 @@ void main() {
     // after setStyle() wiped the custom layer
     restore() { if (wantLayer() && S.map && !S.map.getLayer(LAYER)) { ensureLayer(); S.map.triggerRepaint(); } },
     refresh() { if (S.enabled || S.treesOn) scheduleRefresh(); },
-    setDensity(v) { S.density = Math.max(0.2, Math.min(2, v)); S.lanes.clear(); if (S.enabled) rebuildLanes(); },
+    setDensity(v) { S.density = Math.max(0.05, Math.min(1.5, v)); S.lanes.clear(); if (S.enabled) rebuildLanes(); },
     setBikes(on) { S.bikesOn = !!on; S.lanes.clear(); if (S.enabled) rebuildLanes(); },
     get stats() { return Object.assign({}, S.stats); },
     levelOf, _state: S, _step: step, _rebuild: rebuildLanes,

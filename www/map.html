@@ -863,6 +863,15 @@ body.sb-collapsed           { --map-left:0; }
       <!-- Simulated 3D vehicles on the live-traffic lines (needs 🧊 3D + the live traffic source). -->
       <button class="map-btn" id="btn3DTrees" style="display:none" title="Cây xanh 3D trong công viên / mảng xanh của bản đồ nền (chỉ hiện khi bật 🧊 3D, zoom ≥ 15,5)">🌳 Cây</button>
       <button class="map-btn" id="btn3DCars" style="display:none" title="Xe 3D MÔ PHỎNG theo mức ùn của tile Live Traffic (minh hoạ — không phải xe thật). Tự bật 🧊 3D và 🚦 Traffic (nguồn tối ưu).">🚗 Xe 3D</button>
+      <div id="cars3dOpts" style="display:none;gap:.4rem;align-items:center;flex-wrap:wrap;font-size:.72rem;color:var(--text-muted);padding:.1rem .3rem .3rem">
+        <label title="Giảm số xe vẽ ra để máy yếu chạy mượt hơn (% so với mật độ đầy đủ)">Mật độ xe
+          <select id="cars3dDensity" style="font-size:.72rem;padding:.1rem .2rem">
+            <option value="1">100%</option><option value="0.75">75%</option><option value="0.5">50%</option>
+            <option value="0.25">25%</option><option value="0.1">10%</option><option value="0.05">5%</option>
+          </select></label>
+        <label style="white-space:nowrap"><input type="checkbox" id="cars3dBikes" checked style="width:auto"> xe máy</label>
+        <span id="cars3dCount" style="flex-basis:100%"></span>
+      </div>
       <!-- Map style toggle (single button, shows current mode) -->
       <button class="map-btn" id="btnStyleToggle" title="Toggle Light / Dark map">☀ Light</button>
     </div>
@@ -1963,8 +1972,10 @@ async function initMap(apiKey) {
   map.on('sourcedata', e => {
     if (!e.isSourceLoaded) return;
     if (_cars3DOn && e.sourceId === LIVE_TRAFFIC_SRC) Map3DCars.refresh();
-    else if (_map3DMode && _trees3DOn && e.sourceId === _baseVectorSourceId()) Map3DCars.refresh();   // base tiles arrived → trees
+    else if (_map3DMode && _trees3DOn && _greenSourceIds().has(e.sourceId)) Map3DCars.refresh();   // base tiles arrived → trees
   });
+  // the first frames after enabling may run before any base tile is parsed → try again once idle
+  map.on('idle', () => { if (_map3DMode && _trees3DOn && !Map3DCars.stats.trees) Map3DCars.refresh(); });
   map.addControl(new vietmapgl.ScaleControl({ unit:'metric' }), 'bottom-right');
   map.addControl(new vietmapgl.AttributionControl({ compact:true }), 'bottom-right');
 
@@ -3238,24 +3249,69 @@ document.getElementById('btn3D').addEventListener('click', function() {
 
 // ── 🌳 Cây 3D: boxes inside the park / wood / grass polygons of the base map's vector tiles ──
 let _trees3DOn = localStorage.getItem('map_3d_trees') !== '0';
-function _baseVectorSourceId() {
-  const sources = (map.getStyle() || {}).sources || {};
-  if (sources.openmaptiles && sources.openmaptiles.type === 'vector') return 'openmaptiles';
-  return Object.keys(sources).find(id => sources[id].type === 'vector' && id !== LIVE_TRAFFIC_SRC && !_trafficSourceIds.includes(id));
+// Which (source, source-layer, filter) draw GREEN areas in the current base style? Found from the style
+// itself (fill layers whose name or plain fill colour is green), so it works with whatever layer names
+// VietMap uses; the OpenMapTiles names are only a fallback.
+let _greenSpecs = null, _greenSpecsStyle = '';
+function _isGreenColor(c) {
+  try {
+    const cv = document.createElement('canvas'); cv.width = cv.height = 1;
+    const g = cv.getContext('2d', { willReadFrequently: true });
+    g.fillStyle = '#000'; g.fillStyle = c; g.fillRect(0, 0, 1, 1);
+    const [r, gg, b, a] = g.getImageData(0, 0, 1, 1).data;
+    return a > 0 && gg > r + 8 && gg > b + 8;
+  } catch (_) { return false; }
 }
+function _discoverGreenSpecs() {
+  const style = map.getStyle() || {};
+  const sig = _currentStyle + ':' + (style.layers || []).length;
+  if (_greenSpecs && _greenSpecsStyle === sig) return _greenSpecs;
+  const out = [], seen = new Set();
+  const NOT = /(building|water|road|rail|aero|airport|industrial|commercial|residential|cemetery|parking|sand|ice|glacier|school|hospital|stadium|military|farm)/;
+  const NAME = /(park|wood|forest|grass|garden|green|golf|meadow|recreation|pitch|orchard)/;
+  for (const l of style.layers || []) {
+    if (l.type !== 'fill' || !l.source || !l['source-layer']) continue;
+    const src = (style.sources || {})[l.source];
+    if (!src || src.type !== 'vector' || l.source === LIVE_TRAFFIC_SRC || _trafficSourceIds.includes(l.source)) continue;
+    const name = (l.id + ' ' + l['source-layer']).toLowerCase();
+    if (NOT.test(name)) continue;
+    const col = l.paint && typeof l.paint['fill-color'] === 'string' ? l.paint['fill-color'] : null;
+    const green = col ? _isGreenColor(col) : null;
+    if (!((NAME.test(name) && green !== false) || green === true)) continue;
+    const k = l.source + '|' + l['source-layer'] + '|' + JSON.stringify(l.filter || null);
+    if (seen.has(k)) continue;
+    seen.add(k);
+    out.push({ source: l.source, sourceLayer: l['source-layer'], filter: l.filter || null, id: l.id });
+  }
+  if (!out.length) {                                    // nothing recognisable → the OpenMapTiles names
+    const sid = (style.sources || {}).openmaptiles ? 'openmaptiles' : Object.keys(style.sources || {}).find(id => style.sources[id].type === 'vector' && id !== LIVE_TRAFFIC_SRC && !_trafficSourceIds.includes(id));
+    if (sid) {
+      out.push({ source: sid, sourceLayer: 'park', filter: null, id: 'park*' });
+      out.push({ source: sid, sourceLayer: 'landcover', filter: ['in', 'class', 'wood', 'grass'], id: 'landcover*' });
+      out.push({ source: sid, sourceLayer: 'landuse', filter: ['in', 'class', 'park', 'garden', 'recreation_ground', 'village_green', 'playground'], id: 'landuse*' });
+    }
+  }
+  _greenSpecs = out; _greenSpecsStyle = sig;
+  console.info('[3D] lớp cây xanh dò được từ style:', out.map(x => `${x.id} (${x.source}/${x.sourceLayer})`).join(', ') || 'không có');
+  const b = document.getElementById('btn3DTrees');
+  if (b) b.title = 'Cây xanh 3D trong công viên / mảng xanh của bản đồ nền (chỉ hiện khi bật 🧊 3D, zoom ≥ 15,5). Lớp xanh dùng: ' + (out.map(x => x.id).join(', ') || 'không tìm thấy lớp nào trong style');
+  return out;
+}
+function _greenSourceIds() { try { return new Set(_discoverGreenSpecs().map(x => x.source)); } catch (_) { return new Set(); } }
 function _greenPolygons() {
   try {
-    const sid = map && _baseVectorSourceId();
-    if (!sid) return [];
+    if (!map) return [];
     const out = [];
     const add = feats => feats.forEach(f => {
       const g = f.geometry;
       if (g.type === 'Polygon') out.push({ rings: g.coordinates });
       else if (g.type === 'MultiPolygon') g.coordinates.forEach(p => out.push({ rings: p }));
     });
-    add(map.querySourceFeatures(sid, { sourceLayer: 'park' }));
-    add(map.querySourceFeatures(sid, { sourceLayer: 'landcover', filter: ['in', 'class', 'wood', 'grass'] }));
-    add(map.querySourceFeatures(sid, { sourceLayer: 'landuse', filter: ['in', 'class', 'park', 'garden', 'recreation_ground', 'village_green', 'playground'] }));
+    for (const sp of _discoverGreenSpecs()) {
+      const opt = { sourceLayer: sp.sourceLayer };
+      if (sp.filter) opt.filter = sp.filter;
+      try { add(map.querySourceFeatures(sp.source, opt)); } catch (_) { /* source not ready yet */ }
+    }
     return out;
   } catch (_) { return []; }
 }
@@ -3279,12 +3335,35 @@ function _liveTrafficFeatures() {
     return map.querySourceFeatures(LIVE_TRAFFIC_SRC, { sourceLayer: 'jam' });
   } catch (_) { return []; }
 }
+function _applyCarsOpts() {
+  const d = parseFloat(document.getElementById('cars3dDensity').value) || 1;
+  localStorage.setItem('map_3d_cars_density', String(d));
+  localStorage.setItem('map_3d_cars_bikes', document.getElementById('cars3dBikes').checked ? '1' : '0');
+  Map3DCars.setBikes(document.getElementById('cars3dBikes').checked);
+  Map3DCars.setDensity(d);
+  _updateCarsCount();
+}
+function _updateCarsCount() {
+  const st = Map3DCars.stats;
+  document.getElementById('cars3dCount').textContent = _cars3DOn ? `${st.vehicles.toLocaleString('vi-VN')} xe · ${st.boxes.toLocaleString('vi-VN')} khối` : '';
+}
+setInterval(() => { if (_cars3DOn) _updateCarsCount(); }, 1500);
+document.getElementById('cars3dDensity').addEventListener('change', _applyCarsOpts);
+document.getElementById('cars3dBikes').addEventListener('change', _applyCarsOpts);
+(function () {   // restore the saved choices (before the first enable)
+  const d = localStorage.getItem('map_3d_cars_density'), b = localStorage.getItem('map_3d_cars_bikes');
+  if (d && [...document.getElementById('cars3dDensity').options].some(o => o.value === d)) document.getElementById('cars3dDensity').value = d;
+  if (b === '0') document.getElementById('cars3dBikes').checked = false;
+})();
 function _set3DCars(on) {
   _cars3DOn = !!on;
   localStorage.setItem('map_3d_cars', on ? '1' : '0');
   document.getElementById('btn3DCars').classList.toggle('active', _cars3DOn);
   document.getElementById('cars3dNotice').style.display = _cars3DOn ? '' : 'none';
+  document.getElementById('cars3dOpts').style.display = _cars3DOn ? 'flex' : 'none';
+  if (_cars3DOn) _applyCarsOpts();      // density / bikes BEFORE the first build
   Map3DCars.setEnabled(_cars3DOn);
+  _updateCarsCount();
 }
 document.getElementById('btn3DCars').addEventListener('click', async function() {
   if (_cars3DOn) { _set3DCars(false); return; }
