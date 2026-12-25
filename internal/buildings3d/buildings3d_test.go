@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/AlexxIT/go2rtc/internal/auth"
+	"github.com/AlexxIT/go2rtc/internal/traffic"
 	"github.com/parquet-go/parquet-go"
 )
 
@@ -439,3 +440,53 @@ func TestStartBuildJobLifecycle(t *testing.T) {
 }
 
 func itoa(i int) string { b, _ := json.Marshal(i); return string(b) }
+
+func TestWholeCityKeepsOnlyWhatIsInsideTheWardOutlines(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "gba.parquet")
+	writeParquet(t, p, false)
+	c := defaultConfig()
+	c.SourceFile = p
+	c.WholeCity = true
+	c.Boxes = []Box{{"không dùng", 0, 0, 1, 1}} // ignored in whole-city mode
+	useDataDir(t, c)
+
+	old := wardsProvider
+	t.Cleanup(func() { wardsProvider = old })
+
+	// no outlines imported → a clear error, nothing written
+	wardsProvider = func() []traffic.WardPolygon { return nil }
+	if err := build(context.Background(), getCfg(), dbPath()); err == nil || !strings.Contains(err.Error(), "ranh phường") {
+		t.Fatalf("no wards: %v", err)
+	}
+	if _, err := os.Stat(dbPath()); err == nil {
+		t.Fatal("a failed build must leave no dataset behind")
+	}
+
+	// two wards (an L-shape would also do): together they cover lng 106.6999–106.7121, lat 10.774–10.776
+	ring := func(w, s, e, n float64) [][2]float64 { return [][2]float64{{w, s}, {e, s}, {e, n}, {w, n}, {w, s}} }
+	wardsProvider = func() []traffic.WardPolygon {
+		return []traffic.WardPolygon{
+			{ID: "a", Name: "A", Rings: [][][2]float64{ring(106.6999, 10.774, 106.7060, 10.776)}},
+			{ID: "b", Name: "B", Rings: [][][2]float64{ring(106.7060, 10.774, 106.7121, 10.776)}},
+		}
+	}
+	if err := build(context.Background(), getCfg(), dbPath()); err != nil {
+		t.Fatal(err)
+	}
+	st.reload()
+	// hcm i has its centre at lng 106.700 + i·0.0004 + 0.000075 → i = 0…30 inside; the duplicate id, the
+	// tiny / low ones and everything east of 106.7121 (tall, multi, nogeom) or in Cambodia are out.
+	if info := st.status(); !info.Available || info.Count != 31 {
+		t.Fatalf("whole-city build kept %d buildings, want 31 (%+v)", info.Count, info)
+	}
+	if info := st.status(); !strings.Contains(info.Source, "địa giới TP.HCM") {
+		t.Errorf("source label: %q", info.Source)
+	}
+	// the build endpoint refuses up-front when no outlines exist
+	wardsProvider = func() []traffic.WardPolygon { return nil }
+	admin := &auth.User{Username: "a", Role: auth.RoleAdmin}
+	if w := call(handleBuild, admin, "POST", "/api/buildings3d/build?confirm=1"); w.Code != http.StatusConflict {
+		t.Errorf("build without wards: %d", w.Code)
+	}
+}

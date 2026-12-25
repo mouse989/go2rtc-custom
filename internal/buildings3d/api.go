@@ -112,7 +112,7 @@ func handleConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, map[string]any{"config": getCfg(), "defaults": defaultConfig(), "dataDir": dataDir()})
+		writeJSON(w, map[string]any{"config": getCfg(), "defaults": defaultConfig(), "dataDir": dataDir(), "wardCount": len(wardsProvider())})
 	case http.MethodPut, http.MethodPost:
 		c := getCfg()
 		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&c); err != nil {
@@ -149,6 +149,12 @@ func handleBuild(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("confirm") != "1" {
 			http.Error(w, "cần confirm=1", http.StatusBadRequest)
 			return
+		}
+		if getCfg().WholeCity {
+			if _, err := newCityArea(); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 		}
 		if err := startBuild(); err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)

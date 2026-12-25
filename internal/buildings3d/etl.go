@@ -18,9 +18,73 @@ import (
 	"sync"
 	"time"
 
+	"github.com/AlexxIT/go2rtc/internal/traffic"
 	"github.com/parquet-go/parquet-go"
 	"github.com/parquet-go/parquet-go/format"
 )
+
+// wardsProvider returns the imported ward/commune outlines (a var so tests can supply polygons).
+var wardsProvider = traffic.WardPolygons
+
+// cityArea is the union of the ward outlines: bbox for row-group pruning + exact point test.
+type cityArea struct {
+	polys []cityPoly
+	box   Box
+}
+type cityPoly struct {
+	minX, minY, maxX, maxY float64
+	ring                   [][2]float64
+}
+
+func newCityArea() (*cityArea, error) {
+	ws := wardsProvider()
+	ca := &cityArea{}
+	first := true
+	for _, w := range ws {
+		for _, r := range w.Rings {
+			if len(r) < 3 {
+				continue
+			}
+			p := cityPoly{minX: math.Inf(1), minY: math.Inf(1), maxX: math.Inf(-1), maxY: math.Inf(-1), ring: r}
+			for _, c := range r {
+				p.minX, p.maxX = math.Min(p.minX, c[0]), math.Max(p.maxX, c[0])
+				p.minY, p.maxY = math.Min(p.minY, c[1]), math.Max(p.maxY, c[1])
+			}
+			ca.polys = append(ca.polys, p)
+			if first {
+				ca.box = Box{Name: "TP.HCM", West: p.minX, South: p.minY, East: p.maxX, North: p.maxY}
+				first = false
+			} else {
+				ca.box.West, ca.box.East = math.Min(ca.box.West, p.minX), math.Max(ca.box.East, p.maxX)
+				ca.box.South, ca.box.North = math.Min(ca.box.South, p.minY), math.Max(ca.box.North, p.maxY)
+			}
+		}
+	}
+	if len(ca.polys) == 0 {
+		return nil, errors.New("chưa có ranh phường/xã của TP.HCM — hãy nhập KML ở trang \"Gợi ý tuyến TTI\" trước")
+	}
+	return ca, nil
+}
+
+func (c *cityArea) contains(x, y float64) bool {
+	for i := range c.polys {
+		p := &c.polys[i]
+		if x < p.minX || x > p.maxX || y < p.minY || y > p.maxY {
+			continue
+		}
+		in := false
+		r := p.ring
+		for a, b := 0, len(r)-1; a < len(r); b, a = a, a+1 {
+			if (r[a][1] > y) != (r[b][1] > y) && x < (r[b][0]-r[a][0])*(y-r[a][1])/(r[b][1]-r[a][1])+r[a][0] {
+				in = !in
+			}
+		}
+		if in {
+			return true
+		}
+	}
+	return false
+}
 
 // ── job state ──────────────────────────────────────────────────────────
 
@@ -373,11 +437,28 @@ func build(ctx context.Context, c Config, out string) (err error) {
 		}
 		cols[name] = i
 	}
+	// the area to keep: the configured boxes, or the whole administrative city
+	boxes := c.Boxes
+	inArea := func(x, y float64) bool {
+		for _, b := range boxes {
+			if x >= b.West && x <= b.East && y >= b.South && y <= b.North {
+				return true
+			}
+		}
+		return false
+	}
+	if c.WholeCity {
+		ca, cerr := newCityArea()
+		if cerr != nil {
+			return cerr
+		}
+		boxes, inArea = []Box{ca.box}, ca.contains
+	}
 	meta := pf.Metadata()
 	rgs := pf.RowGroups()
 	var todo []int
 	for i := range rgs {
-		if i < len(meta.RowGroups) && rowGroupMayHit(meta.RowGroups[i], cols, c.Boxes) {
+		if i < len(meta.RowGroups) && rowGroupMayHit(meta.RowGroups[i], cols, boxes) {
 			todo = append(todo, i)
 		}
 	}
@@ -410,14 +491,6 @@ func build(ctx context.Context, c Config, out string) (err error) {
 	insB, _ := tx.Prepare(`INSERT OR IGNORE INTO buildings_3d(id, height, area_m2, ring_json) VALUES (?,?,?,?)`)
 	insR, _ := tx.Prepare(`INSERT INTO buildings_rtree(id, min_lng, max_lng, min_lat, max_lat) VALUES (?,?,?,?,?)`)
 
-	inBoxes := func(x, y float64) bool {
-		for _, b := range c.Boxes {
-			if x >= b.West && x <= b.East && y >= b.South && y <= b.North {
-				return true
-			}
-		}
-		return false
-	}
 	var kept, scanned int64
 	for step, gi := range todo {
 		if ctx.Err() != nil {
@@ -444,7 +517,7 @@ func build(ctx context.Context, c Config, out string) (err error) {
 			if !(ok1 && ok2 && ok3 && ok4) {
 				continue
 			}
-			if inBoxes((a+b)/2, (cc+d)/2) {
+			if inArea((a+b)/2, (cc+d)/2) {
 				sel = append(sel, i)
 			}
 		}
@@ -543,10 +616,14 @@ func build(ctx context.Context, c Config, out string) (err error) {
 }
 
 func sourceLabel(c Config) string {
+	l := c.SourceURL
 	if c.SourceFile != "" {
-		return "file:" + filepath.Base(c.SourceFile)
+		l = "file:" + filepath.Base(c.SourceFile)
 	}
-	return c.SourceURL
+	if c.WholeCity {
+		l += " (địa giới TP.HCM)"
+	}
+	return l
 }
 
 // roundRing keeps the 5-decimal values compact in JSON.

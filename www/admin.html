@@ -750,6 +750,9 @@ Nghẽn đầu nút = (JF lớn nhất − JF nhỏ nhất giữa các đoạn c
             <label>Bỏ nhà nhỏ hơn (m²) <input type="number" id="b3dMinArea" min="0" max="5000" style="width:100%"></label>
             <label>Thư mục lưu (trống = mặc định) <input type="text" id="b3dDir" style="width:100%;font-family:monospace"></label>
           </div>
+          <label style="display:flex;align-items:flex-start;gap:.5rem;cursor:pointer;font-weight:600"><input type="checkbox" id="b3dWhole" style="width:auto;margin-top:.15rem" onchange="b3dWholeChange()">
+            <span>Giữ <u>tất cả</u> công trình trong địa giới hành chính TP. Hồ Chí Minh
+              <span style="display:block;font-weight:400;color:var(--text-muted);font-size:.72rem">Dùng ranh <b>các phường/xã đã nhập</b> (KML ở trang "Gợi ý tuyến TTI"): tải toàn bộ khu vực rồi chỉ giữ công trình nằm trong ranh — không bị giới hạn ở các vùng đô thị bên dưới. Dữ liệu và thời gian tạo sẽ lớn hơn.</span></span></label>
           <div id="b3dBoxes" style="font-size:.72rem;color:var(--text-muted)"></div>
           <div style="display:flex;gap:.5rem;flex-wrap:wrap;align-items:center">
             <button type="button" class="btn btn-secondary btn-sm" onclick="b3dSave()">💾 Lưu cấu hình</button>
@@ -3832,17 +3835,26 @@ async function b3dLoad() {
     document.getElementById('b3dFile').value = cf.sourceFile || '';
     document.getElementById('b3dMinArea').value = cf.minAreaM2 ?? 18;
     document.getElementById('b3dDir').value = cf.dataDir || '';
-    document.getElementById('b3dBoxes').innerHTML = 'Vùng được giữ (' + (cf.boxes || []).length + '): ' + (cf.boxes || []).map(b => escHtml(b.name)).join(' · ') +
-      '. Sửa danh sách vùng bằng tệp <code>buildings3d.json</code> cạnh file cấu hình.';
-    window._b3dConfig = cf;
+    window._b3dConfig = cf; window._b3dWards = c.wardCount || 0;
+    document.getElementById('b3dWhole').checked = !!cf.wholeCity;
+    b3dWholeChange(true);
   } catch (e) { document.getElementById('b3dStatus').textContent = '✗ ' + e.message; return; }
   b3dRefresh();
+}
+function b3dWholeChange(initial) {
+  const cf = window._b3dConfig || {}, whole = document.getElementById('b3dWhole').checked, n = window._b3dWards || 0;
+  document.getElementById('b3dBoxes').innerHTML = whole
+    ? (n ? `Vùng được giữ: <b>toàn bộ địa giới TP.HCM</b> theo ${n} phường/xã đã nhập.`
+         : '<span style="color:#dc2626">Chưa có ranh phường/xã — hãy nhập KML ở trang "Gợi ý tuyến TTI" trước khi tạo dữ liệu.</span>')
+    : 'Vùng được giữ (' + (cf.boxes || []).length + '): ' + (cf.boxes || []).map(b => escHtml(b.name)).join(' · ') +
+      '. Sửa danh sách vùng bằng tệp <code>buildings3d.json</code> cạnh file cấu hình.';
 }
 async function b3dSave() {
   const msg = document.getElementById('b3dMsg');
   const body = Object.assign({}, window._b3dConfig || {}, {
     sourceUrl: document.getElementById('b3dUrl').value.trim(), sourceFile: document.getElementById('b3dFile').value.trim(),
     minAreaM2: parseFloat(document.getElementById('b3dMinArea').value) || 0, dataDir: document.getElementById('b3dDir').value.trim(),
+    wholeCity: document.getElementById('b3dWhole').checked,
   });
   try { const r = await apiFetch('/api/buildings3d/config', { method: 'PUT', body }); window._b3dConfig = r.config; msg.textContent = '✓ Đã lưu'; b3dRefresh(); }
   catch (e) { msg.textContent = '✗ ' + e.message; }

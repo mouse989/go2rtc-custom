@@ -21,6 +21,7 @@
   const FLOATS = 11;              // x y z yaw | sx sy sz emissive | r g b
   const MIN_ZOOM = 15;
   const MAX_FRAME_DT = 0.1;
+  const RIGHT_BIAS = 1.5;         // m: keep to the right of the link line, so two parallel links (the two carriageways) never share a lane
 
   // Doc §4.2 levels. speed in m/s; per-lane/direction densities per 100 m.
   const SPEC = {
@@ -113,9 +114,10 @@
       agents.push(ring);
     };
     const len100 = len / 100;
-    for (let l = 0; l < lanesPerDir; l++) addRing('car', len100 * sp.cars, 4.4, 1.4 + l * 2.8, 1);
-    if (S.bikesOn) addRing('bike', len100 * sp.bikes, 1.9, lanesPerDir * 2.6 + 1.3, 1.05);
-    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, 1.4, 0.9);
+    // the link is the centre line of ONE carriageway: car lanes spread around it, bikes keep to its right edge
+    for (let l = 0; l < lanesPerDir; l++) addRing('car', len100 * sp.cars, 4.4, (l - (lanesPerDir - 1) / 2) * 2.8 + RIGHT_BIAS, 1);
+    if (S.bikesOn) addRing('bike', len100 * sp.bikes, 1.9, (lanesPerDir - 1) / 2 * 2.8 + 2.0 + RIGHT_BIAS, 1.05);
+    addRing('bus', Math.min(4, len100 * sp.buses), 10.5, (lanesPerDir - 1) / 2 * 2.8 + RIGHT_BIAS, 0.9);
     return { path, dir, level, sp, rings: agents, len, phase: rng() * 6, seed };
   }
   function pick(kind, rng) { const a = kind === 'car' ? CAR_COLORS : kind === 'bike' ? BIKE_COLORS : BUS_COLORS; return a[Math.floor(rng() * a.length)]; }
@@ -133,7 +135,7 @@
     for (const f of feats) {
       const g = f.geometry; if (!g) continue;
       const lines = g.type === 'LineString' ? [g.coordinates] : g.type === 'MultiLineString' ? g.coordinates : [];
-      const right = +f.properties.right || 0, left = f.properties.left == null ? right : (+f.properties.left || 0);
+      const right = +f.properties.right || 0;
       for (const ln of lines) {
         if (ln.length < 2) continue;
         const c0 = toLocal(ln[0][0], ln[0][1]);
@@ -142,7 +144,9 @@
         if (Math.hypot(mid[0] - cx, mid[1] - cz) > R && Math.hypot(c0[0] - cx, c0[1] - cz) > R) continue;
         const k0 = ln[0], k1 = ln[ln.length - 1];
         const base = `${k0[0].toFixed(5)},${k0[1].toFixed(5)}>${k1[0].toFixed(5)},${k1[1].toFixed(5)}:${ln.length}`;
-        for (const [dir, state] of [[1, right], [-1, left]]) {
+        // Each line is ONE carriageway: traffic runs along the line's own direction with its `right`
+        // state, and a two-way road comes as two parallel lines (VietMap), so `left` is not used.
+        for (const [dir, state] of [[1, right]]) {
           const key = `${base}|${dir}|${state}|${S.density}|${S.bikesOn ? 1 : 0}`;
           if (!wanted.has(key)) wanted.set(key, { ln, dir, state });
         }

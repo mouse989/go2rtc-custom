@@ -34,7 +34,10 @@ type Config struct {
 	SourceFile string  `json:"sourceFile"`
 	MinAreaM2  float64 `json:"minAreaM2"` // footprints smaller than this are dropped
 	Boxes      []Box   `json:"boxes"`     // areas to keep (centre of the footprint inside one of them)
-	DataDir    string  `json:"dataDir"`   // "" = <config dir>/buildings3d_data
+	// WholeCity: keep EVERYTHING inside the administrative boundary of Ho Chi Minh City instead of
+	// the boxes above — the union of the imported ward/commune outlines (KML, "Gợi ý tuyến TTI").
+	WholeCity bool   `json:"wholeCity"`
+	DataDir   string `json:"dataDir"` // "" = <config dir>/buildings3d_data
 }
 
 // defaultSourceURL: the tile of GlobalBuildingAtlas LoD1 that covers southern Vietnam.
