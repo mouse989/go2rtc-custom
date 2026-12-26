@@ -22,6 +22,11 @@ var (
 		lastStatus  string
 		successRuns int
 		errorCount  int
+		// lastError: the first route error of the most recent cycle that had any ("<route>: vietmap API 403: …"),
+		// cleared by a cycle without errors — so the admin page can say WHY collection fails instead of
+		// only counting failures (the details used to be in the server log only).
+		lastError   string
+		lastErrorAt time.Time
 	}
 )
 
@@ -170,6 +175,8 @@ func runOnce() {
 	// fetched one at a time; with enough of them, total run time could eat
 	// into (or exceed) the configured interval — see the warning at the
 	// bottom of this function.
+	var errMu sync.Mutex
+	firstErr := ""
 	results := make([]*LogEntry, len(routes))
 	failed := make([]bool, len(routes))
 	runWithConcurrency(len(routes), concurrency, func(i int) {
@@ -177,6 +184,11 @@ func runOnce() {
 		stats, legs, err := getRouteStats(ctx, client, apiKey, r)
 		if err != nil {
 			failed[i] = true
+			errMu.Lock()
+			if firstErr == "" {
+				firstErr = errorText(r.Name, err)
+			}
+			errMu.Unlock()
 			log.Error().Err(err).Str("route", r.Name).Msg("[traveltime] collect failed")
 			return
 		}
@@ -234,6 +246,9 @@ func runOnce() {
 	schedState.lastRun = time.Now()
 	if errors > 0 {
 		schedState.errorCount += errors
+		schedState.lastError, schedState.lastErrorAt = firstErr, time.Now()
+	} else {
+		schedState.lastError, schedState.lastErrorAt = "", time.Time{}
 	}
 	schedState.successRuns++
 	n := schedState.successRuns
@@ -268,6 +283,15 @@ func setStatus(msg string) {
 	schedState.mu.Unlock()
 }
 
+// errorText: "<route>: <error>", capped so a huge upstream body cannot bloat the status.
+func errorText(route string, err error) string {
+	msg := route + ": " + err.Error()
+	if len(msg) > 400 {
+		msg = msg[:400] + "…"
+	}
+	return msg
+}
+
 // SchedulerStatus is returned by the status API endpoint.
 type SchedulerStatus struct {
 	Running     bool   `json:"running"`
@@ -277,6 +301,8 @@ type SchedulerStatus struct {
 	LastStatus  string `json:"lastStatus"`
 	SuccessRuns int    `json:"successRuns"`
 	ErrorCount  int    `json:"errorCount"`
+	LastError   string `json:"lastError,omitempty"` // first route error of the latest failing cycle
+	LastErrorAt string `json:"lastErrorAt,omitempty"`
 }
 
 func getSchedulerStatus() SchedulerStatus {
@@ -293,10 +319,14 @@ func getSchedulerStatus() SchedulerStatus {
 		LastStatus:  schedState.lastStatus,
 		SuccessRuns: schedState.successRuns,
 		ErrorCount:  schedState.errorCount,
+		LastError:   schedState.lastError,
 	}
 	l := loc()
 	if !schedState.lastRun.IsZero() {
 		s.LastRun = schedState.lastRun.In(l).Format(time.RFC3339)
+	}
+	if !schedState.lastErrorAt.IsZero() {
+		s.LastErrorAt = schedState.lastErrorAt.In(l).Format(time.RFC3339)
 	}
 	if !schedState.nextRun.IsZero() {
 		s.NextRun = schedState.nextRun.In(l).Format(time.RFC3339)
