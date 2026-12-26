@@ -118,6 +118,14 @@
   .d2-tti-wrap { max-height:360px; }
   .d2-an-grid { grid-template-columns:1fr !important; }
 }
+
+.d2-dur-tbl{width:100%;border-collapse:collapse;font-size:.78rem}
+.d2-dur-tbl th{text-align:left;color:var(--text-muted);font-weight:600;font-size:.7rem;padding:.35rem .5rem;border-bottom:1px solid var(--border);white-space:nowrap}
+.d2-dur-tbl td{padding:.35rem .5rem;border-bottom:1px solid var(--border);vertical-align:middle}
+.d2-dur-tbl td.loc{max-width:260px;overflow-wrap:anywhere}
+.d2-dur-tbl .bar{position:relative;min-width:110px;height:1.2rem;background:rgba(148,163,184,.15);border-radius:4px;overflow:hidden}
+.d2-dur-tbl .bar span{position:absolute;inset:0 auto 0 0;background:rgba(167,139,250,.55)}
+.d2-dur-tbl .bar em{position:relative;font-style:normal;padding-left:.4rem;line-height:1.2rem;font-size:.72rem}
 </style>
 </head>
 <body>
@@ -314,6 +322,11 @@
           <div class="d2-an-cbox tall"><canvas id="d2AnStreet"></canvas></div></div>
         <div class="d2-section"><h3>Tổng theo tuần<span class="d2-an-hint">tuần tính từ Thứ Hai</span></h3>
           <div class="d2-an-cbox tall"><canvas id="d2AnWeek"></canvas></div></div>
+      </div>
+
+      <div class="d2-section">
+        <h3>⏱ Thời gian kéo dài sự cố theo điểm<span class="d2-an-hint">tính từ lúc xảy ra đến lúc bấm "kết thúc" · xếp theo tổng thời gian · chỉ sự cố đã kết thúc có giờ mới vào trung bình</span></h3>
+        <div id="d2AnDuration"></div>
       </div>
 
       <div class="d2-section">
@@ -828,6 +841,42 @@ function d2DateRangeList(from, to) {
   return out;
 }
 
+// Duration of one incident in minutes, or null when unknown: still open, or closed by the one-off bulk
+// backfill (ended_by "hệ thống", end = start) — those must not pull the average towards zero.
+function d2IncMinutes(i) {
+  if (!i.end_time || i.ended_by === 'hệ thống') return null;
+  const m = (new Date(i.end_time) - new Date(i.time)) / 60000;
+  return m >= 0 ? m : null;
+}
+function d2FmtDur(min) {
+  const m = Math.round(min);
+  if (m < 1) return '< 1 phút';
+  if (m < 60) return m + ' phút';
+  if (m < 1440) return Math.floor(m / 60) + ' giờ' + (m % 60 ? ' ' + (m % 60) + ' phút' : '');
+  const d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+  return d + ' ngày' + (h ? ' ' + h + ' giờ' : '');
+}
+// Per-location duration statistics (same grouping rule as the server's ComputeDurationStats).
+function d2DurStats(list) {
+  const mk = label => ({ label, count: 0, ended: 0, open: 0, unknown: 0, total: 0, max: 0, avg: 0 });
+  const all = mk('Tất cả'), byLoc = new Map();
+  for (const i of list) {
+    const loc = (i.location || '').trim().replace(/\s+/g, ' ');
+    const key = loc ? loc.toLowerCase() : (i.lat || i.lng) ? `(${(+i.lat).toFixed(4)}, ${(+i.lng).toFixed(4)})` : '';
+    const label = loc || (key || '(Không rõ vị trí)');
+    if (!byLoc.has(key)) byLoc.set(key, mk(label));
+    for (const s of [all, byLoc.get(key)]) {
+      s.count++;
+      const m = d2IncMinutes(i);
+      if (!i.end_time) s.open++;
+      else if (m == null) s.unknown++;
+      else { s.ended++; s.total += m; s.max = Math.max(s.max, m); }
+    }
+  }
+  const fin = s => { s.avg = s.ended ? s.total / s.ended : 0; return s; };
+  fin(all);
+  return { all, byLoc: [...byLoc.values()].map(fin).sort((a, b) => (b.total - a.total) || (b.count - a.count)) };
+}
 function renderIncidentAnalytics() {
   const kpiWrap = document.getElementById('d2AnKpiRow');
   const sevEl = document.getElementById('d2AnSevere');
@@ -850,8 +899,10 @@ function renderIncidentAnalytics() {
   const inRisk = _incidents.filter(i => i.congestion_risk_point).length;
   const peak = _d2PeakWindowNames.length ? _incidents.filter(i => _d2PeakWindowNames.includes(i.time_slot)).length : null;
   const sevHigh = _incidents.filter(i => (i.severity||0) >= 3).length;
+  const dur = d2DurStats(_incidents);
   const kpiTiles = [
     ['Tổng sự cố', n, null, D2_KPI_NEUTRAL],
+    ['Kéo dài trung bình', dur.all.ended ? d2FmtDur(dur.all.avg) : '—', dur.all.ended ? `${dur.all.ended}/${n} đã kết thúc · lâu nhất ${d2FmtDur(dur.all.max)}` : (n ? 'chưa có sự cố nào được bấm kết thúc' : null), '#a78bfa'],
     ['TB mỗi ngày', avgPerDay != null ? avgPerDay.toLocaleString('vi-VN',{maximumFractionDigits:1}) : '—', days.length ? `${days.length} ngày trong kỳ` : null, D2_KPI_NEUTRAL],
     ['Thuộc điểm nguy cơ', inRisk, n ? `${Math.round(inRisk/n*100)}% tổng số` : null, D2_KPI_RISK],
     ['Tập trung giờ cao điểm', peak != null ? `${Math.round(peak/(n||1)*100)}%` : '—', peak != null ? `${peak}/${n} sự cố` : null, '#fb923c'],
@@ -975,6 +1026,24 @@ function renderIncidentAnalytics() {
     });
   } else {
     showD2ChartEmpty('d2AnWeek', 'Khoảng Từ–Đến quá ngắn để nhóm theo tuần (cần hơn 7 ngày).');
+  }
+
+  // ── Thời gian kéo dài theo điểm ──
+  const durEl = document.getElementById('d2AnDuration');
+  if (durEl) {
+    const rows = dur.byLoc.filter(r => r.ended || r.open).slice(0, 15);
+    const maxTotal = Math.max(1, ...rows.map(r => r.total));
+    durEl.innerHTML = rows.length ? `
+      <div style="overflow-x:auto"><table class="d2-dur-tbl">
+        <thead><tr><th>Điểm / tuyến</th><th>Số sự cố</th><th>Đã kết thúc</th><th>Kéo dài TB</th><th>Dài nhất</th><th>Tổng thời gian</th><th>Đang diễn ra</th></tr></thead>
+        <tbody>${rows.map(r => `<tr>
+          <td class="loc">${escH(r.label)}</td><td>${r.count}</td><td>${r.ended}</td>
+          <td><b>${r.ended ? escH(d2FmtDur(r.avg)) : '—'}</b></td><td>${r.ended ? escH(d2FmtDur(r.max)) : '—'}</td>
+          <td><div class="bar"><span style="width:${Math.round(r.total / maxTotal * 100)}%"></span><em>${r.ended ? escH(d2FmtDur(r.total)) : '—'}</em></div></td>
+          <td>${r.open ? `<span style="color:#f59e0b">⏳ ${r.open}</span>` : ''}</td></tr>`).join('')}</tbody>
+      </table></div>
+      <div class="d2-an-hint" style="margin-top:.4rem">${dur.all.unknown ? `${dur.all.unknown} sự cố đã đóng nhưng không có giờ kết thúc (đóng hàng loạt khi nâng cấp) — không tính vào trung bình. ` : ''}Khoảng Từ–Đến trên; xuất Excel ở trang Sự cố GT có thêm sheet "Kéo dài theo điểm".</div>`
+      : '<div class="d2-empty">Chưa có sự cố nào được bấm "kết thúc" trong kỳ — thời gian kéo dài chỉ tính được khi người dùng kết thúc sự cố.</div>';
   }
 
   // ── Sự cố mức độ nghiêm trọng cao — a list, not a chart: incidents here

@@ -59,6 +59,10 @@ type Incident struct {
 	// window) to decide whether an incident still shows on the map.
 	EndTime *time.Time `json:"end_time,omitempty"`
 	EndedBy string     `json:"ended_by,omitempty"`
+	// Derived, NEVER stored (upsertIncident strips them; decodeIncident fills them): minutes the incident
+	// lasted (ended, real end recorded) / minutes it has been open so far. See duration.go.
+	DurationMin *float64 `json:"duration_min,omitempty"`
+	OpenMin     *float64 `json:"open_min,omitempty"`
 }
 
 // Time-slot windows (Khung giờ) are admin-configurable — see timeslots.go for

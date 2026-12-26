@@ -16,6 +16,7 @@ func registerHandlers() {
 	http.HandleFunc("/api/incidents/years", handleYears)
 	http.HandleFunc("/api/incidents/import", handleImport)
 	http.HandleFunc("/api/incidents/export", handleExport)
+	http.HandleFunc("/api/incidents/duration-stats", handleDurationStats)
 	http.HandleFunc("/api/incidents/time-slots", handleTimeSlots)
 	http.HandleFunc("/api/incidents/recompute-slots", handleRecomputeSlots)
 	http.HandleFunc("/api/incidents/active", handleActive)
@@ -458,4 +459,36 @@ func handleCategoryIconImage(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", "private, max-age=300")
 	_, _ = w.Write(data)
+}
+
+// GET /api/incidents/duration-stats?from=YYYY-MM-DD&to=YYYY-MM-DD[&category=&unit=]
+// How long incidents lasted, per location and per category. The range may span several years
+// (default: the last 30 days).
+func handleDurationStats(w http.ResponseWriter, r *http.Request) {
+	if !requireTab(w, r) {
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	f := parseListFilter(r)
+	to := time.Now().In(vnLocation)
+	if !f.To.IsZero() {
+		to = f.To
+	}
+	from := to.AddDate(0, 0, -30)
+	if !f.From.IsZero() {
+		from = f.From
+	}
+	if to.Sub(from) > 3660*24*time.Hour {
+		http.Error(w, "khoảng thời gian tối đa 10 năm", http.StatusBadRequest)
+		return
+	}
+	list, _, err := ListRange(from, to, f.Category, f.Unit, 0, 0)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	writeJSON(w, ComputeDurationStats(list))
 }
