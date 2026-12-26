@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -141,7 +142,7 @@ func RunNow() {
 }
 
 func runOnce() {
-	apiKey := auth.GetSettings().VietmapAPIKey
+	apiKey := strings.TrimSpace(auth.GetSettings().VietmapAPIKey)
 	if apiKey == "" {
 		setStatus("⚠️ Chưa cấu hình VietMap API Key trong Settings")
 		return

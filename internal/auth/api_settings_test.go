@@ -152,3 +152,18 @@ func TestSettingsHandlerVietmapAPIKeyBehavesLikeLiveTrafficKeyInTheForm(t *testi
 		t.Fatalf("expected the key to be cleared, got %q", got)
 	}
 }
+
+// A pasted key with a trailing space / newline must be stored clean — upstream answers such a key with 401.
+func TestSettingsHandlerTrimsPastedKeys(t *testing.T) {
+	initTestSettings(t)
+	w := doSettingsRequest(t, http.MethodPost, map[string]any{
+		"vietmap_api_key":              "  abc123 \r\n",
+		"vietmap_live_traffic_api_key": "\tlive456\n",
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("POST: %d %s", w.Code, w.Body.String())
+	}
+	if got := GetSettings(); got.VietmapAPIKey != "abc123" || got.VietmapLiveTrafficAPIKey != "live456" {
+		t.Errorf("stored keys: %q %q", got.VietmapAPIKey, got.VietmapLiveTrafficAPIKey)
+	}
+}

@@ -3,6 +3,7 @@ package auth
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 )
 
 func registerSettingsHandler() {
@@ -44,6 +45,10 @@ func settingsHandler(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		// A key pasted from a web page or a chat often drags a space / line break along, which the
+		// upstream then rejects as an invalid key (401) with no hint why.
+		s.VietmapAPIKey = strings.TrimSpace(s.VietmapAPIKey)
+		s.VietmapLiveTrafficAPIKey = strings.TrimSpace(s.VietmapLiveTrafficAPIKey)
 		if err := UpdateSettings(s); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
