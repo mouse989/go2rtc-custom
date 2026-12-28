@@ -7241,7 +7241,8 @@ async function loadTTStatus() {
       <div style="font-weight:600;margin-bottom:.2rem">${ok ? '▶ Đang chạy' : '■ Đã dừng'}
         <span style="font-size:.74rem;font-weight:400;opacity:.7"> · ${s.intervalMin} phút/lần</span></div>
       <div style="font-size:.77rem;opacity:.85">${s.lastStatus || '—'}</div>
-      <div style="font-size:.72rem;opacity:.6;margin-top:.2rem">Lần chạy: ${s.successRuns||0} · Lỗi: ${s.errorCount||0}</div>`;
+      <div style="font-size:.72rem;opacity:.6;margin-top:.2rem">Lần chạy: ${s.successRuns||0} · Lỗi: ${s.errorCount||0}</div>
+      ${s.lastError ? `<div style="font-size:.74rem;margin-top:.35rem;padding:.35rem .5rem;border-radius:6px;background:rgba(248,113,113,.12);color:#f87171;overflow-wrap:anywhere" title="Lỗi đầu tiên của lần thu thập gần nhất có lỗi">⚠ Lỗi gần nhất${s.lastErrorAt ? ' (' + escHtml(fmtDateTime(s.lastErrorAt)) + ')' : ''}: ${escHtml(s.lastError)}</div>` : ''}`;
     document.getElementById('ttLastRun').textContent = s.lastRun ? 'Lần cuối: ' + fmtDateTime(s.lastRun) : '';
     document.getElementById('ttNextRun').textContent = s.nextRun ? '· Kế tiếp: ' + fmtDateTime(s.nextRun) : '';
   } catch (_) {}

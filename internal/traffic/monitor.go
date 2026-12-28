@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -149,12 +150,26 @@ func bboxOfRegion(r Region) (minLat, minLon, maxLat, maxLon float64) {
 // unbounded amount into memory every scan cycle.
 const maxTrafficResponseBytes = 32 << 20 // 32 MB
 
+// trafficFlowURL is the upstream flow endpoint (a var so tests can point it
+// at an httptest server).
+var trafficFlowURL = "https://traffic.genfast.vn/api/traffic/flow"
+
+// upstreamErrSnippet shortens an upstream error body for logs/status. The API
+// key is sent in a header, never in the body, but we still cap the length.
+func upstreamErrSnippet(body []byte) string {
+	t := strings.TrimSpace(string(body))
+	if len(t) > 200 {
+		t = t[:200] + "…"
+	}
+	return t
+}
+
 func fetchTrafficForRegion(apiKey string, r Region) ([]byte, error) {
 	minLat, minLon, maxLat, maxLon := bboxOfRegion(r)
 	// API expects: bbox=lng_west,lat_south,lng_east,lat_north  (lon first, NOT lat first)
 	url := fmt.Sprintf(
-		"https://traffic.genfast.vn/api/traffic/flow?bbox=%f,%f,%f,%f",
-		minLon, minLat, maxLon, maxLat,
+		"%s?bbox=%f,%f,%f,%f",
+		trafficFlowURL, minLon, minLat, maxLon, maxLat,
 	)
 	client := &http.Client{Timeout: 20 * time.Second}
 	req, err := http.NewRequest(http.MethodGet, url, nil)
@@ -175,6 +190,12 @@ func fetchTrafficForRegion(apiKey string, r Region) ([]byte, error) {
 	if len(body) > maxTrafficResponseBytes {
 		return nil, fmt.Errorf("response exceeds %d MB cap for region %q — bbox may be too large",
 			maxTrafficResponseBytes>>20, r.Name)
+	}
+	// A non-200 reply (e.g. 502 {"detail":"Failed to fetch token from
+	// VietMap: 401"}) is an error, never data: treating it as data used to
+	// record an empty flow scan and wipe the live jam state.
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, upstreamErrSnippet(body))
 	}
 	return body, nil
 }
@@ -645,14 +666,25 @@ func runScan() error {
 		geocodingKey = c.APIKey
 	}
 
+	var regionsTried, regionsOK int
+	var firstErr string
+	failRegion := func(name, what string, err error) {
+		msg := fmt.Sprintf("region %s %s: %v", name, what, err)
+		addLog("error", msg)
+		if firstErr == "" {
+			firstErr = msg
+		}
+	}
+
 	for _, r := range c.Regions {
 		if !r.Enabled || len(r.Coords) == 0 {
 			continue
 		}
+		regionsTried++
 		regionStart := time.Now()
 		data, err := fetchTrafficForRegion(trafficKey, r)
 		if err != nil {
-			addLog("warn", fmt.Sprintf("region %s fetch error: %v", r.Name, err))
+			failRegion(r.Name, "fetch error", err)
 			continue
 		}
 		totalBytes += len(data)
@@ -688,19 +720,27 @@ func runScan() error {
 
 		segs, err := normalizeTrafficData(data)
 		if err != nil {
-			addLog("warn", fmt.Sprintf("region %s parse error: %v", r.Name, err))
-			// Try to unmarshal as raw JSON to get a better error
-			var preview []byte
-			if len(data) > 200 {
-				preview = data[:200]
-			} else {
-				preview = data
-			}
-			addLog("warn", fmt.Sprintf("region %s raw response: %s", r.Name, string(preview)))
+			failRegion(r.Name, "parse error", fmt.Errorf("%v (response: %s)", err, upstreamErrSnippet(data)))
 			continue
 		}
+		regionsOK++
 		pts := extractPoints(segs, r, c.MinJam)
 		allRaw = append(allRaw, pts...)
+	}
+
+	// Every enabled region failed: this is an outage, not "no jams". Keep the
+	// previous live/persistent state (an empty overwrite would reset the
+	// persistent-hotspot continuity) and do not save/send an all-clear.
+	if regionsTried > 0 && regionsOK == 0 {
+		errMsg := fmt.Sprintf("%d/%d vùng lỗi — %s", regionsTried, regionsTried, firstErr)
+		scanStateMu.Lock()
+		lastErr = errMsg
+		scanStateMu.Unlock()
+		return fmt.Errorf("%s (giữ nguyên dữ liệu lần quét trước)", errMsg)
+	}
+	partialErr := ""
+	if regionsOK < regionsTried {
+		partialErr = fmt.Sprintf("%d/%d vùng lỗi — %s", regionsTried-regionsOK, regionsTried, firstErr)
 	}
 
 	// Flow capture retention cleanup: once per scan cycle (not per region)
@@ -758,7 +798,7 @@ func runScan() error {
 	lastRawCnt = len(allRaw)
 	lastFilterCnt = len(filtered)
 	lastPersistCnt = len(persistent)
-	lastErr = ""
+	lastErr = partialErr
 	scanStateMu.Unlock()
 
 	addLog("info", fmt.Sprintf("scan done in %s: fetched=%d KB raw=%d filtered=%d persistent=%d",

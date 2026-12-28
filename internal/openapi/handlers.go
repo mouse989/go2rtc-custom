@@ -30,6 +30,11 @@ type incidentDTO struct {
 	TimeSlot            string   `json:"time_slot,omitempty"`
 	Status              string   `json:"status"` // "open" | "resolved"
 	EndTime             string   `json:"end_time,omitempty"`
+	// DurationMin: minutes from Time to EndTime, only when the end was really recorded by a person (absent
+	// for open incidents and for old incidents closed by a one-off backfill). OpenMinutes: for open
+	// incidents, minutes elapsed so far.
+	DurationMin *float64 `json:"duration_min,omitempty"`
+	OpenMinutes *float64 `json:"open_min,omitempty"`
 }
 
 func toIncidentDTO(in *incidents.Incident) incidentDTO {
@@ -46,6 +51,7 @@ func toIncidentDTO(in *incidents.Incident) incidentDTO {
 		d.Status = "resolved"
 		d.EndTime = in.EndTime.In(vnLocation).Format(time.RFC3339)
 	}
+	d.DurationMin, d.OpenMinutes = in.DurationMin, in.OpenMin
 	return d
 }
 

@@ -192,10 +192,11 @@ table.inc-table { min-width:920px; }
             <th style="width:150px">Vị trí</th>
             <th style="width:80px" title="Thuộc 28 vị trí có nguy cơ ùn tắc giao thông">⚠️ 28 điểm</th>
             <th style="width:110px">Khung giờ</th>
+            <th style="width:150px" title="Từ lúc xảy ra đến lúc bấm ✓ kết thúc">Kéo dài</th>
             <th style="width:140px">Ghi chú</th>
             <th style="width:116px"></th>
           </tr></thead>
-          <tbody id="incBody"><tr><td colspan="10" class="inc-empty">Đang tải…</td></tr></tbody>
+          <tbody id="incBody"><tr><td colspan="11" class="inc-empty">Đang tải…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -452,12 +453,12 @@ function buildFilterParams() {
 
 async function applyFilters() {
   const body = document.getElementById('incBody');
-  body.innerHTML = '<tr><td colspan="8" class="inc-empty">Đang tải…</td></tr>';
+  body.innerHTML = '<tr><td colspan="11" class="inc-empty">Đang tải…</td></tr>';
   try {
     const list = await apiFetch('/api/incidents?' + buildFilterParams().toString());
     renderTable(list || []);
   } catch (e) {
-    body.innerHTML = `<tr><td colspan="8" class="inc-empty">Lỗi tải dữ liệu: ${esc(e.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="11" class="inc-empty">Lỗi tải dữ liệu: ${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -496,7 +497,7 @@ function renderTable(list) {
   document.getElementById('incCount').textContent = list.length + ' sự cố';
   const body = document.getElementById('incBody');
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="10" class="inc-empty">Không có sự cố nào khớp bộ lọc.</td></tr>';
+    body.innerHTML = '<tr><td colspan="11" class="inc-empty">Không có sự cố nào khớp bộ lọc.</td></tr>';
     return;
   }
   body.innerHTML = list.map((inc, i) => `
@@ -509,6 +510,7 @@ function renderTable(list) {
       <td>${esc(inc.location)}</td>
       <td style="text-align:center" title="${inc.congestion_risk_point ? 'Thuộc 28 vị trí có nguy cơ ùn tắc giao thông' : ''}">${inc.congestion_risk_point ? '⚠️' : ''}</td>
       <td class="inc-slot">${esc(inc.time_slot)}</td>
+      <td>${durationCell(inc)}</td>
       <td>${esc(inc.note || '')}</td>
       <td class="inc-actions">
         <button class="btn btn-ghost btn-sm" style="padding:2px 7px" title="Sửa" onclick="openEditModal(${i})">✎</button>
@@ -525,6 +527,24 @@ function renderTable(list) {
         <button class="btn btn-danger btn-sm" style="padding:2px 7px" title="Xoá" onclick="deleteIncident(${i})">✕</button>
       </td>
     </tr>`).join('');
+}
+
+// "Kéo dài": minutes from the reported time to the moment someone pressed ✓ kết thúc. Old incidents that
+// were closed in bulk by an upgrade have no real end time, so they show "—" instead of a fake 0.
+function fmtDurMin(min) {
+  const m = Math.round(min);
+  if (m < 1) return '< 1 phút';
+  if (m < 60) return m + ' phút';
+  if (m < 1440) return Math.floor(m / 60) + ' giờ' + (m % 60 ? ' ' + (m % 60) + ' phút' : '');
+  const d = Math.floor(m / 1440), h = Math.floor(m / 60) % 24;
+  return d + ' ngày' + (h ? ' ' + h + ' giờ' : '');
+}
+function durationCell(inc) {
+  if (inc.duration_min != null) {
+    return `<b title="Kết thúc lúc ${esc(fmtDateTime(inc.end_time))}${inc.ended_by ? ' bởi ' + esc(inc.ended_by) : ''}">${esc(fmtDurMin(inc.duration_min))}</b>`;
+  }
+  if (inc.end_time) return '<span style="color:var(--text-muted)" title="Đã đóng nhưng không ghi nhận giờ kết thúc (đóng hàng loạt khi nâng cấp)">—</span>';
+  return `<span style="color:#f59e0b" title="Chưa bấm kết thúc">⏳ đang diễn ra${inc.open_min != null ? ' · ' + esc(fmtDurMin(inc.open_min)) : ''}</span>`;
 }
 
 // ── Add/Edit modal ──

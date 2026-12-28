@@ -148,7 +148,9 @@ func boolInt(b bool) int {
 // with the same ID (so moving an incident to another year is one atomic
 // statement).
 func upsertIncident(ex execer, year int, in *Incident) error {
-	data, err := json.Marshal(in)
+	stored := *in // the derived minutes are never persisted
+	stored.DurationMin, stored.OpenMin = nil, nil
+	data, err := json.Marshal(&stored)
 	if err != nil {
 		return err
 	}
@@ -166,6 +168,7 @@ func decodeIncident(data string) (*Incident, error) {
 		return nil, err
 	}
 	in.Time = in.Time.In(vnLocation) // storage is unified on Vietnam time
+	in.decorate(time.Now())
 	return &in, nil
 }
 
@@ -338,6 +341,9 @@ func Update(year int, in *Incident, username string) error {
 	in.CreatedAt = existing.CreatedAt
 	in.UpdatedBy = username
 	in.UpdatedAt = time.Now()
+	// The end is only ever set by EndIncident: the edit form does not carry it, so an edit must not
+	// silently reopen an ended incident (and lose its duration).
+	in.EndTime, in.EndedBy = existing.EndTime, existing.EndedBy
 	if err := upsertIncident(db, in.Time.Year(), in); err != nil {
 		return err
 	}

@@ -32,7 +32,7 @@ func handleVietmapKey(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	key := auth.GetSettings().VietmapAPIKey
+	key := strings.TrimSpace(auth.GetSettings().VietmapAPIKey)
 	writeJSON(w, map[string]string{"apikey": key})
 }
 
@@ -46,7 +46,7 @@ func handleVietmapRoute(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	apiKey := auth.GetSettings().VietmapAPIKey
+	apiKey := strings.TrimSpace(auth.GetSettings().VietmapAPIKey)
 	if apiKey == "" {
 		http.Error(w, "VietMap API key not configured", http.StatusServiceUnavailable)
 		return
@@ -74,7 +74,7 @@ func handleVietmapSearch(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	apiKey := auth.GetSettings().VietmapAPIKey
+	apiKey := strings.TrimSpace(auth.GetSettings().VietmapAPIKey)
 	if apiKey == "" {
 		http.Error(w, "VietMap API key not configured", http.StatusServiceUnavailable)
 		return
@@ -95,7 +95,7 @@ func handleVietmapPlace(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	apiKey := auth.GetSettings().VietmapAPIKey
+	apiKey := strings.TrimSpace(auth.GetSettings().VietmapAPIKey)
 	if apiKey == "" {
 		http.Error(w, "VietMap API key not configured", http.StatusServiceUnavailable)
 		return

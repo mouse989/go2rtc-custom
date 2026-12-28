@@ -93,15 +93,23 @@ func ImportExcel(r io.Reader, username string, dryRun bool) (*ImportResult, erro
 
 type headerCols struct {
 	timeCol, categoryCol, severityCol, contentCol, unitCol, noteCol, locationCol, latCol, lngCol int
+	// optional, written by WriteExcel: when the incident ended, who ended it, and its state text
+	endCol, endedByCol, statusCol int
 }
 
 // mapHeaders matches columns by header text (contains, case-insensitive) so
 // the importer tolerates minor header rewording/reordering across years.
 func mapHeaders(header []string) headerCols {
-	c := headerCols{-1, -1, -1, -1, -1, -1, -1, -1, -1}
+	c := headerCols{-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1}
 	for i, h := range header {
 		h := strings.ToLower(strings.TrimSpace(h))
 		switch {
+		case strings.Contains(h, "kết thúc lúc"):
+			c.endCol = i
+		case strings.Contains(h, "người kết thúc"):
+			c.endedByCol = i
+		case h == "trạng thái":
+			c.statusCol = i
 		case strings.Contains(h, "thời gian"):
 			c.timeCol = i
 		case strings.Contains(h, "mức độ"):
@@ -172,6 +180,23 @@ func rowToIncident(row []string, col headerCols) (*Incident, error) {
 		if v, err := strconv.ParseFloat(s, 64); err == nil {
 			in.Lng = v
 		}
+	}
+	// End of the incident (round trip of WriteExcel). Lenient on purpose: an unreadable end cell, or an end
+	// before the start, only leaves the incident open — it must not cost the whole row.
+	if s := cellAt(row, col.endCol); s != "" {
+		if e, err := parseExcelTime(s); err == nil && !e.Before(in.Time) {
+			in.EndTime = &e
+			in.EndedBy = cellAt(row, col.endedByCol)
+			if in.EndedBy == "" {
+				in.EndedBy = "nhập từ Excel"
+			}
+		}
+	} else if st := strings.ToLower(cellAt(row, col.statusCol)); strings.HasPrefix(st, "đã kết thúc") {
+		// closed, but the file does not say when: keep it closed (so it does not reappear on the live
+		// map) and mark the end as unknown, exactly like the legacy backfill does
+		t := in.Time
+		in.EndTime = &t
+		in.EndedBy = migratedEndedBy
 	}
 	if err := validate(in); err != nil {
 		return nil, err
