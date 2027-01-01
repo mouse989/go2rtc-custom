@@ -147,6 +147,7 @@ func omniaLayers(r *Run) {
 	}
 	o := r.omnia
 	r.Check("Danh sách tủ đèn", "ok", "%d tủ", len(l.Features))
+	r.expect("Số tủ", len(l.Features), 455)
 	rows := [][]string{}
 	mismatch, noPos := 0, 0
 	for i := range l.Features {
@@ -163,7 +164,7 @@ func omniaLayers(r *Run) {
 	r.Check("Trạng thái tủ", "ok", "%s", distribution(l.Features, "controllerstatus"))
 	r.Check("Chế độ vận hành", "ok", "%s", distribution(l.Features, "controlleroperationmode"))
 	r.Check("Kết nối RSU", "ok", "%s", distribution(l.Features, "roadsideunitstatus"))
-	r.Check("Tủ có intersectionid khác roadsideunitid", "ok", "%d tủ (phải tra nhánh vào theo intersectionid)", mismatch)
+	r.Check("Tủ có intersectionid khác roadsideunitid", "ok", "%d tủ (phải tra nhánh vào theo intersectionid; tài liệu ghi 58)", mismatch)
 	if noPos > 0 {
 		r.Check("Tủ không có tọa độ", "warn", "%d tủ", noPos)
 	}
@@ -179,13 +180,16 @@ func omniaLayers(r *Run) {
 	} else {
 		r.Check("Cập nhật theo hash", "ok", "đã có thay đổi giữa 2 lần gọi (%d đối tượng)", len(again.Features))
 	}
-	for _, layer := range []string{"roadsideunits", "detectionunits"} {
+	for _, layer := range []string{"roadsideunits", "detectionunits", "cameras", "variablemessagesigns"} {
 		x, err := o.Layer(r.ctx, layer, "noHash")
 		if err != nil {
 			r.Check("Lớp "+layer, "fail", "%v", err)
 			continue
 		}
 		r.Check("Lớp "+layer, "ok", "%d đối tượng", len(x.Features))
+		if layer == "detectionunits" {
+			r.expect("Số thiết bị dò xe trên Omnia", len(x.Features), 400)
+		}
 		if len(x.Features) > 0 {
 			r.SaveJSON("mau_"+layer+".json", x.Features[:min(3, len(x.Features))])
 		}
@@ -357,9 +361,18 @@ func omniaAlarms(r *Run) {
 		r.SaveRaw("mau_"+kind+".json", b)
 		r.Check(kind, "ok", "%d cảnh báo", len(list))
 	}
+	for _, action := range []string{"getactivealarms", "getactivesystemalarms", "getnewevents"} {
+		b, err := o.RealTime(r.ctx, action)
+		if r.Result("RealTime "+action, err, "%d byte", len(b)) {
+			r.SaveRaw("realtime_"+action+".json", b)
+		}
+	}
 	b, err := o.Strategies(r.ctx)
 	if r.Result("Chiến lược điều phối", err, "đã lưu") {
 		r.SaveRaw("chien_luoc.json", b)
+		if rows := findRows(b); rows != nil {
+			r.expect("Số chiến lược", len(rows), 28)
+		}
 	}
 }
 
@@ -385,9 +398,11 @@ func omniaCorridors(r *Run) {
 		}
 		r.SaveCSV("tsd_tuyen.csv", []string{"ma", "ten", "toc_do", "so_nut", "dai_m"}, rows)
 		r.Check("Danh sách tuyến TSD", "ok", "%d cấu hình", len(rows))
+		r.expect("Số cấu hình tuyến TSD", len(rows), 98)
 	} else {
 		r.Check("Danh sách tuyến TSD", "warn", "phản hồi không đúng dạng JSON (đã lưu mẫu)")
 	}
+	r.corridors(o)
 	id := r.job.Params["configurationId"]
 	calls := []struct {
 		name, handler, action, file string
@@ -490,6 +505,10 @@ func omniaGraph(r *Run) {
 	status := "ok"
 	if failed > 0 {
 		status = "warn"
+	}
+	if failed == 0 && done == len(nodes) {
+		r.expect("Số cạnh nội bộ UTOPIA", len(edges), 788)
+		r.expect("Số nút không có nhánh vào", empty, 5)
 	}
 	r.Check("Đồ thị UTOPIA", status, "%d/%d nút đã hỏi, %d lỗi, %d nút rỗng; %d nhánh (%d từ ngoài vùng), %d cạnh nội bộ, %d nút ngoài danh mục, %d bản ghi lệch nút đến",
 		done, len(nodes), failed, empty, len(rows), external, len(edges), len(ghosts), mismatch)

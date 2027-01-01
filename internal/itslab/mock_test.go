@@ -71,6 +71,18 @@ func mockOmnia() http.Handler {
 	handle(omniaBase+"/RealTime.ashx", func(w http.ResponseWriter, r *http.Request) {})
 	handle(omniaBase+"/MapViewHandler.ashx", func(w http.ResponseWriter, r *http.Request) {
 		hash := r.URL.Query().Get("hashAllData")
+		if r.URL.Query().Get("layerid") == "detectionunits" {
+			du := func(code, desc, status string, x float64) map[string]any {
+				return map[string]any{"geometry": map[string]any{"coordinates": []float64{x, 1207559.93}},
+					"properties": map[string]any{"code": code, "description": desc, "status": status}}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"changed": "true", "hashAllData": "D1", "features": []any{
+				du("103907", "DU VDS 10.39.7", "Up", 11876766.34),      // matches
+				du("013499", "DU VDS 1.34.18", "No info", 11876766.34), // wrong code
+				du("200801", "DU VDS 20.8.1", "Up", 11876766.34),       // not in NeoosVDS
+			}})
+			return
+		}
 		changed, features := "true", []any{}
 		if hash == "H1" {
 			changed = "false"
@@ -109,9 +121,23 @@ var _vElements = [{controller:1006,type:'SG',id:1,description:'A1 &#272;i th&#78
 		fmt.Fprint(w, `{"total":1,"list":[{"ConfigurationID":123,"Description":"Tuyến A","DefaultSpeed":40,"NumOfGroups":5,"TotalDistance":1800,"userName":"someone"}]}`)
 	})
 	data := func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"data":[1,2,3]}`) }
+	handle(omniaBase+"/CorridorSelectorHandler.ashx", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"Count":1,"list":[{"CorridorID":2,"Description":"C01"}]}`)
+	})
+	handle(omniaBase+"/CorridorEditHandler.ashx", data)
+	handle("/StrategyManager/StrategyManager/GetStrategyControlPoints", data)
+	handle("/StrategyManager/StrategyManager/GetStrategyData", data)
 	handle(omniaBase+"/TSDEditorHandler.ashx", data)
-	handle(omniaBase+"/TSDViewerHandler.ashx", data)
-	handle("/StrategyManager/StrategyManager/GetAllStrategies", data)
+	handle(omniaBase+"/TSDViewerHandler.ashx", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("action") == "getIntersections" {
+			fmt.Fprint(w, `{"list":[{"ControllerID":9011,"SignalGroupID":1,"AbsoluteDistance":0},{"ControllerID":7008,"SignalGroupID":1,"AbsoluteDistance":695}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":[1,2,3]}`)
+	})
+	handle("/StrategyManager/StrategyManager/GetAllStrategies", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"total":1,"list":[{"strategyId":14,"description":"Dien Bien Phu","priority":1}]}`)
+	})
 
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux.HandleFunc("/WCM", func(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +228,7 @@ func mockCalendar() http.Handler {
 			out = `<select id="elencoMicro"><option value="7008" selected>7008</option><option value="1006">1006</option></select>`
 		case "AspFiles/vista4.asp":
 			out = `<table><tr><td>Thứ Sáu</td><td>69</td></tr></table>`
-		case "AspFiles/vista7.asp":
+		case "AspFiles/vista7.asp", "AspFiles/vista8.asp":
 			out = `<table><tr><td>01/01</td></tr></table>`
 		default:
 			w.WriteHeader(404)

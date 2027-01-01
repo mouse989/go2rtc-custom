@@ -48,6 +48,7 @@ func Init() {
 	loadConfig()
 	api.HandleFunc("api/itslab/config", admin(handleConfig))
 	api.HandleFunc("api/itslab/cert", admin(handleCert))
+	api.HandleFunc("api/itslab/vdslist", admin(handleList))
 	api.HandleFunc("api/itslab/run", admin(handleRun))
 	api.HandleFunc("api/itslab/job", admin(handleJob))
 	api.HandleFunc("api/itslab/results", admin(handleResults))

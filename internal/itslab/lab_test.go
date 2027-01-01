@@ -153,10 +153,13 @@ func TestOtherTemplates(t *testing.T) {
 	defer m.close()
 	configure(t, m, mockPass)
 	for id, params := range map[string]map[string]string{
-		"omnia_graph": nil,
-		"cal_pattern": {"patterns": "602"},
-		"cal_unit":    nil,
-		"vds_data":    {"zones": "VDS_1.34.18"},
+		"omnia_strategies": nil,
+		"omnia_tsd_all":    nil,
+		"vds_network":      nil,
+		"omnia_graph":      nil,
+		"cal_pattern":      {"patterns": "602"},
+		"cal_unit":         nil,
+		"vds_data":         {"zones": "VDS_1.34.18"},
 	} {
 		j := runTemplate(t, id, params)
 		t.Log(id + "\n" + checks(j))
@@ -238,4 +241,63 @@ func TestAdminOnly(t *testing.T) {
 			t.Errorf("%+v: %d %s", c.user, rec.Code, body)
 		}
 	}
+}
+
+const mockList = "\ufeffSTT;NeoosVds_ZoneID;DetectorUnitID;So_Lan;Lat;Lon;IP_MPLS;Ten_Trong_Ho_So\n" +
+	"1;VDS_10.39.7;103907;4;10,783464;106,690807;10.99.99.99;Điểm A\n" +
+	"2;VDS_1.34.18;13418;3;10,783464;106,690807;10.99.99.98;Điểm B\n" + // Excel dropped the leading zero
+	"3;VDS_8.8.8;080808;1;;;;Không còn\n" +
+	"4;rác;xx;;;;;\n"
+
+func upload(t *testing.T, csvText string) (int, string) {
+	t.Helper()
+	body, _ := json.Marshal(map[string]any{"data": []byte(csvText)})
+	rec := httptest.NewRecorder()
+	handleList(rec, httptest.NewRequest(http.MethodPost, "/api/itslab/vdslist", bytes.NewReader(body)))
+	return rec.Code, rec.Body.String()
+}
+
+func TestReconcile(t *testing.T) {
+	reset(t)
+	m := startMocks()
+	defer m.close()
+	configure(t, m, mockPass)
+
+	if code, _ := upload(t, "a,b\n1,2\n"); code != 400 {
+		t.Fatalf("missing columns accepted: %d", code)
+	}
+	code, body := upload(t, mockList)
+	if code != 200 || !strings.Contains(body, `"rows":3`) || !strings.Contains(body, `"skipped":1`) {
+		t.Fatalf("upload: %d %s", code, body)
+	}
+	saved, _ := os.ReadFile(listFile())
+	if strings.Contains(string(saved), "10.99.99") || !strings.Contains(string(saved), "013418") {
+		t.Fatalf("saved list must drop other columns and pad codes: %s", saved)
+	}
+
+	j := runTemplate(t, "vds_reconcile", nil)
+	t.Log("\n" + checks(j))
+	var out string
+	for name, b := range files(t) {
+		if strings.HasSuffix(name, "doi_soat_vds_du.csv") {
+			out = b
+		}
+	}
+	state := map[string]string{}
+	for _, line := range strings.Split(out, "\n")[1:] {
+		f := strings.Split(strings.TrimSpace(line), ",")
+		if len(f) >= len(reconcileColumns) {
+			state[f[0]] = f[len(reconcileColumns)-2]
+		}
+	}
+	want := map[string]string{"VDS_10.39.7": "AUTO_MATCHED", "VDS_1.34.18": "CONFLICT", "VDS_8.8.8": "HO_SO_ONLY", "VDS_20.8.1": "OMNIA_ONLY"}
+	for zone, s := range want {
+		if state[zone] != s {
+			t.Errorf("%s: %q, want %s\n%s", zone, state[zone], s, out)
+		}
+	}
+	if !strings.Contains(checks(j), "Số làn hồ sơ") {
+		t.Error("lane difference not reported")
+	}
+	assertNoSecrets(t)
 }

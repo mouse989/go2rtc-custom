@@ -193,6 +193,16 @@ details summary { cursor:pointer; font-size:.78rem; color:var(--text-muted); }
     </div>
 
     <div class="lab-box">
+      <h3>Danh mục đối soát VDS (tùy chọn)</h3>
+      <div class="lab-hint" style="margin:0 0 .6rem">File CSV có cột <b>NeoosVds_ZoneID</b> và <b>DetectorUnitID</b> (kèm So_Lan, Ten_Trong_Ho_So, Lat, Lon nếu có). Chỉ lưu trên máy chủ này; các cột khác bị bỏ.</div>
+      <div class="lab-row" style="margin-top:0">
+        <input type="file" id="listInput" accept=".csv,text/csv">
+        <button class="btn btn-ghost btn-sm" id="btnListClear" hidden>Xóa danh mục</button>
+        <span class="lab-hint" id="listState"></span>
+      </div>
+    </div>
+
+    <div class="lab-box">
       <h3>Mẫu kiểm tra và thu thập dữ liệu</h3>
       <label style="font-size:.8rem;display:flex;gap:.4rem;align-items:center"><input type="checkbox" id="maskIp"> Che 2 số cuối của IP nội bộ trong kết quả</label>
       <div id="templates"></div>
@@ -227,7 +237,7 @@ details summary { cursor:pointer; font-size:.78rem; color:var(--text-muted); }
 <script src="app.js"></script>
 <script>
 const FIELDS = ['omniaUrl','omniaUser','clientIp','calendarUrl','vdsUrl','vdsUser','vdsRealm','vdsClientId','vdsCertSha256'];
-const GROUPS = { start:'Bắt đầu tại đây', omnia:'Omnia — đèn tín hiệu', calendar:'CalendarEditor — lịch plan', vds:'NeoosVDS — dò xe' };
+const GROUPS = { start:'Bắt đầu tại đây', omnia:'Omnia — đèn tín hiệu', calendar:'CalendarEditor — lịch plan', vds:'NeoosVDS — dò xe', cross:'Đối soát giữa các hệ thống' };
 const STATE = { running:'đang chạy', done:'xong', error:'lỗi', cancelled:'đã dừng' };
 const MARK = { ok:'✔ Đạt', warn:'⚠ Lưu ý', fail:'✖ Lỗi', skip:'– Bỏ qua' };
 const $ = id => document.getElementById(id);
@@ -338,6 +348,25 @@ async function download(id) {
   setTimeout(() => URL.revokeObjectURL(a.href), 5000);
 }
 
+function showList(v) {
+  $('listState').textContent = v.rows ? `Đang dùng danh mục ${v.rows} điểm` + (v.skipped ? ` (bỏ qua ${v.skipped} dòng không hợp lệ)` : '') : 'Chưa nạp';
+  $('btnListClear').hidden = !v.rows;
+}
+$('listInput').addEventListener('change', async e => {
+  const file = e.target.files[0];
+  if (!file) return;
+  // Sent as base64 so the server can recognise the encoding Excel used.
+  const dataUrl = await new Promise(done => { const fr = new FileReader(); fr.onload = () => done(fr.result); fr.readAsDataURL(file); });
+  try {
+    showList(await apiFetch('/api/itslab/vdslist', { method:'POST', body:{ data: dataUrl.slice(dataUrl.indexOf(',') + 1) } }));
+  } catch (err) { toast(errText(err), 'error'); }
+  e.target.value = '';
+});
+$('btnListClear').addEventListener('click', async () => {
+  if (!confirm('Xóa danh mục đối soát đã nạp?')) return;
+  try { showList(await apiFetch('/api/itslab/vdslist', { method:'DELETE' })); } catch (err) { toast(errText(err), 'error'); }
+});
+
 $('cfgForm').addEventListener('submit', async e => {
   e.preventDefault();
   try { await saveConfig(); toast('Đã lưu', 'success'); } catch (err) { toast(errText(err), 'error'); }
@@ -395,6 +424,7 @@ $('history').addEventListener('click', async e => {
   const v = await apiFetch('/api/itslab/config');
   fillConfig(v);
   renderTemplates(v.templates);
+  apiFetch('/api/itslab/vdslist').then(showList).catch(() => {});
   loadHistory();
   refreshJob();
 })();

@@ -52,6 +52,9 @@ func calBasic(r *Run) {
 			r.SaveText("mau_vista1.html", page)
 		}
 		r.Check("Danh sách tủ (vista1)", status, "%d tủ", len(units))
+		if len(units) > 0 {
+			r.expect("Số tủ trong hệ lịch", len(units), 494)
+		}
 		r.SaveJSON("lich_danh_sach_tu.json", units)
 	} else {
 		r.Check("Danh sách tủ (vista1)", "fail", "%v", err)
@@ -76,6 +79,9 @@ func calBasic(r *Run) {
 			status = "warn"
 		}
 		r.Check("Danh sách kịch bản (vista2)", status, "%d kịch bản; GreenZone: %s", len(rows), strings.Join(green, ", "))
+		if len(rows) > 0 {
+			r.expect("Số kịch bản lịch", len(rows), 575)
+		}
 		r.SaveText("mau_vista2.html", page[:min(len(page), 60_000)])
 	} else {
 		r.Check("Danh sách kịch bản (vista2)", "fail", "%v", err)
@@ -83,6 +89,10 @@ func calBasic(r *Run) {
 	page, err = c.Page(r.ctx, 7, nil)
 	if r.Result("Ngày lễ (vista7)", err, "đã lưu") {
 		r.SaveText("mau_vista7.html", page)
+	}
+	page, err = c.Page(r.ctx, 8, nil)
+	if r.Result("Lịch trường học (vista8)", err, "đã lưu") {
+		r.SaveText("mau_vista8.html", page)
 	}
 }
 
@@ -169,6 +179,9 @@ func calPattern(r *Run) {
 			r.SaveText("mau_vista3_"+pattern+".html", p3)
 		}
 		r.Check(name, status, "%d nút, %d khung giờ, đọc được bảng plan %d khung", len(units), len(ids), read)
+		if want := map[string]int{"602": 46, "603": 59}[pattern]; want > 0 && len(units) > 0 {
+			r.expect("Số nút của kịch bản "+pattern, len(units), want)
+		}
 	}
 	r.SaveCSV("lich_khung_gio.csv", []string{"kich_ban", "khung", "bat_dau", "ket_thuc", "action_id", "action"}, slots)
 	r.SaveCSV("lich_bang_plan.csv", []string{"kich_ban", "khung", "action_id", "cot_1", "cot_2", "cot_3", "cot_4", "cot_5", "cot_6"}, plans)
@@ -390,6 +403,8 @@ func (r *Run) vdsZones(n *its.NeoVDS) ([]vdsZone, error) {
 		}
 	}
 	r.Check("Danh mục điểm đo", "ok", "%d tuyến, %d điểm", len(location), len(out))
+	r.expect("Số tuyến VDS", len(location), 116)
+	r.expect("Số điểm VDS", len(out), 300)
 	r.Check("Trạng thái thiết bị", "ok", "%v; %d điểm running nhưng trễ hơn 10 phút; %d mã trạng thái không có trong danh mục", status.Summary, stale, unknownIDs)
 	r.zones = out
 	return out, nil

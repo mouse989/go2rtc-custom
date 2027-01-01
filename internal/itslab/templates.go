@@ -62,6 +62,11 @@ func init() {
 			Desc:   "Lặp lại việc lấy danh sách tủ, chỉ ghi dòng khi tủ đổi trạng thái/chế độ/plan.",
 			Params: []Param{{"interval", "Chu kỳ lấy (giây, tối thiểu 15)", "30", ""}, {"minutes", "Thời gian thu (phút, tối đa 30)", "5", ""}}, run: collectControllers},
 
+		{ID: "omnia_strategies", Group: "omnia", Kind: "collect", Title: "Thu chi tiết chiến lược",
+			Desc: "Điểm đo đầu vào và hành động điều khiển của từng chiến lược (chỉ đọc).", run: omniaStrategies},
+		{ID: "omnia_tsd_all", Group: "omnia", Kind: "collect", Title: "Thu toàn bộ tuyến sóng xanh",
+			Desc: "Nút, pha, khoảng cách và vận tốc của mọi cấu hình tuyến (khoảng 100 lượt gọi). Xuất CSV.", run: omniaTSDAll},
+
 		{ID: "cal_basic", Group: "calendar", Kind: "test", Title: "Kiểm tra CalendarEditor",
 			Desc: "Mở phiên, đọc danh sách tủ, danh sách kịch bản lịch, ngày lễ.", run: calBasic},
 		{ID: "cal_pattern", Group: "calendar", Kind: "collect", Title: "Thu lịch plan theo kịch bản",
@@ -75,6 +80,10 @@ func init() {
 		{ID: "vds_data", Group: "vds", Kind: "collect", Title: "Thu lưu lượng theo phút",
 			Desc:   "Lấy 60 phút gần nhất của từng điểm (lưu lượng 4 loại xe, tốc độ, mật độ, chiếm dụng). Có thể lặp để thu dài hơn.",
 			Params: []Param{pZones, {"minutes", "Thu thêm trong (phút, tối đa 30)", "0", "0 = lấy một lần"}}, run: vdsData},
+		{ID: "vds_network", Group: "vds", Kind: "collect", Title: "Quét lưu lượng toàn mạng (60 phút)",
+			Desc: "Tổng xe 60 phút gần nhất của mọi điểm, theo lô 10; đánh dấu điểm đang chạy nhưng không đếm được xe (ZERO_FLOW).", run: vdsNetwork},
+		{ID: "vds_reconcile", Group: "cross", Kind: "collect", Title: "Đối soát điểm đo VDS ↔ Omnia",
+			Desc: "Ghép điểm NeoosVDS với thiết bị dò xe trên Omnia theo DetectorUnitID, so mã, tọa độ, số làn, trạng thái. Xuất CSV. Nên nạp danh mục đối soát trước.", run: vdsReconcile},
 		{ID: "vds_batch", Group: "vds", Kind: "test", Title: "Kiểm tra gọi theo lô",
 			Desc: "So sánh hỏi từng điểm và hỏi gộp 2 điểm, để biết cách thu dữ liệu toàn mạng.", Params: []Param{pZones}, run: vdsBatch},
 	}
@@ -140,6 +149,15 @@ func runBasic(r *Run) {
 		}})
 	} else {
 		r.Check("NeoosVDS", "skip", "chưa cấu hình địa chỉ")
+	}
+	if r.cfg.OmniaURL != "" && r.cfg.VDSURL != "" {
+		parts = append(parts, part{"vds_reconcile", func(r *Run) {
+			_, e1 := r.getOmnia()
+			_, e2 := r.getVDS()
+			if e1 == nil && e2 == nil {
+				vdsReconcile(r)
+			}
+		}})
 	}
 	for _, p := range parts {
 		if r.ctx.Err() != nil {

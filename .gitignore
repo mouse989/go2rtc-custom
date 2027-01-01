@@ -41,3 +41,4 @@ https-proxy-initial-password.txt
 # API lab (admin test module): connection settings and captured results
 itslab.json
 /itslab_results/
+itslab_vds_du.csv

@@ -43,7 +43,8 @@ func omniaRules(bp string) []Rule {
 		{Method: "GET", Path: bp + "/Default.aspx", AnyParams: true},
 		// status
 		{Method: "GET", Path: bp + "/ServerTimeHandler.ashx", Params: q("client_ip", reAny)},
-		{Method: "GET", Path: bp + "/RealTime.ashx", Params: q("action", oneOf("checkUserIsStillActive")), Required: []string{"action"}},
+		{Method: "GET", Path: bp + "/RealTime.ashx", Params: q("action", oneOf("checkUserIsStillActive", "getactivealarms", "getactivesystemalarms", "getnewevents"),
+			"page", reNum, "start", reNum, "limit", reNum), Required: []string{"action"}},
 		{Method: "GET", Path: bp + "/MapViewHandler.ashx", Params: q("target", oneOf("layer"), "layerid", layers,
 			"view", oneOf("1|1|1|1"), "refresh", oneOf("1"), "hashAllData", reAny), Required: []string{"target", "layerid"}},
 		{Method: "GET", Path: bp + "/NotificationSideBarHandler.ashx", Params: q("request",
@@ -58,8 +59,14 @@ func omniaRules(bp string) []Rule {
 		{Method: "GET", Path: bp + "/TSDSelectorHandler.ashx", Params: q("objType", oneOf("data"), "start", reNum, "limit", reNum), Required: []string{"objType"}},
 		{Method: "GET", Path: bp + "/TSDEditorHandler.ashx", Params: q("action", oneOf("getconfdata", "getgroupsdata"), "configurationId", reNum), Required: []string{"action"}},
 		{Method: "GET", Path: bp + "/TSDViewerHandler.ashx", Params: q("action", oneOf("getIntersections", "getHistory"), "configurationId", reNum, "startDate", reAny), Required: []string{"action"}},
+		// corridors — CorridorSelectorHandler can also delete, so only the list request
+		{Method: "GET", Path: bp + "/CorridorSelectorHandler.ashx", Params: q("objType", oneOf("controller"), "currentPage", reNum, "rowsPerPage", reNum,
+			"request", oneOf("getCorridors")), Required: []string{"request"}},
+		{Method: "GET", Path: bp + "/CorridorEditHandler.ashx", Params: q("request", oneOf("getSections"), "corridorID", reNum), Required: []string{"request"}},
 		// StrategyManager is a separate application at the server root
 		{Method: "GET", Path: "/StrategyManager/StrategyManager/GetAllStrategies", Params: q("start", reNum, "limit", reNum)},
+		{Method: "GET", Path: "/StrategyManager/StrategyManager/GetStrategyControlPoints", Params: q("strategyId", reNum, "start", reNum, "limit", reNum), Required: []string{"strategyId"}},
+		{Method: "GET", Path: "/StrategyManager/StrategyManager/GetStrategyData", Params: q("strategyId", reNum), Required: []string{"strategyId"}},
 	}
 }
 
@@ -418,4 +425,29 @@ func (o *Omnia) TSD(ctx context.Context, handler string, q url.Values) ([]byte, 
 // Strategies lists StrategyManager strategies.
 func (o *Omnia) Strategies(ctx context.Context) ([]byte, error) {
 	return o.get(ctx, "/StrategyManager/StrategyManager/GetAllStrategies", url.Values{"start": {"0"}, "limit": {"100"}})
+}
+
+// RealTime returns one of the live alarm/event lists.
+func (o *Omnia) RealTime(ctx context.Context, action string) ([]byte, error) {
+	return o.get(ctx, "/RealTime.ashx", url.Values{"action": {action}, "page": {"1"}, "start": {"0"}, "limit": {"100"}})
+}
+
+// Corridors lists the corridors.
+func (o *Omnia) Corridors(ctx context.Context) ([]byte, error) {
+	return o.get(ctx, "/CorridorSelectorHandler.ashx", url.Values{"objType": {"controller"}, "currentPage": {"1"}, "rowsPerPage": {"100"}, "request": {"getCorridors"}})
+}
+
+// CorridorSections lists the sections of one corridor.
+func (o *Omnia) CorridorSections(ctx context.Context, id int) ([]byte, error) {
+	return o.get(ctx, "/CorridorEditHandler.ashx", url.Values{"request": {"getSections"}, "corridorID": {strconv.Itoa(id)}})
+}
+
+// StrategyDetail reads the inputs ("GetStrategyControlPoints") or actions ("GetStrategyData") of a strategy.
+func (o *Omnia) StrategyDetail(ctx context.Context, what string, id int) ([]byte, error) {
+	q := url.Values{"strategyId": {strconv.Itoa(id)}}
+	if what == "GetStrategyControlPoints" {
+		q.Set("start", "0")
+		q.Set("limit", "50")
+	}
+	return o.get(ctx, "/StrategyManager/StrategyManager/"+what, q)
 }
