@@ -37,3 +37,9 @@ https-proxy.log*
 https-proxy-initial-password.txt
 /https-proxy
 /https-proxy.exe
+
+# API lab (admin test module): connection settings and captured results
+itslab.json
+/itslab_results/
+itslab_vds_du.csv
+/dist/

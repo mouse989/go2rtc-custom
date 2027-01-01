@@ -7,7 +7,7 @@
 <link rel="stylesheet" href="app.css">
 <style>
 .inc-toolbar { display:flex; align-items:center; gap:.5rem; margin-bottom:1rem; flex-wrap:wrap; }
-.inc-toolbar .spacer { flex:1; }
+.inc-toolbar .inc-tools { display:flex; align-items:center; gap:.5rem; flex-wrap:wrap; margin-left:auto; }
 .inc-toolbar select, .inc-toolbar input[type=date], .inc-toolbar input[type=search] {
   background:var(--bg); border:1px solid var(--border); border-radius:var(--radius);
   color:var(--text); font-size:.82rem; padding:.4rem .6rem; outline:none;
@@ -16,8 +16,16 @@
 .inc-count { font-size:.78rem; color:var(--text-muted); white-space:nowrap; }
 
 .inc-table-wrap { overflow-x:auto; }
-table.inc-table { min-width:920px; }
-.inc-table td { font-size:.83rem; }
+/* Fixed column widths so "Nội dung" always gets the remaining space (auto layout squeezed it to one word per line). */
+table.inc-table { table-layout:fixed; min-width:820px; }
+.inc-table th, .inc-table td { padding:.6rem .7rem; }
+.inc-table td { font-size:.83rem; vertical-align:top; line-height:1.45; overflow-wrap:break-word; }
+.inc-main { font-weight:600; }
+.inc-sub { font-size:.74rem; color:var(--text-muted); margin-top:.2rem; }
+.inc-badges { display:flex; flex-direction:column; align-items:flex-start; gap:.35rem; }
+.inc-risk { display:inline-block; margin-top:.3rem; font-size:.7rem; font-weight:700; padding:.05rem .45rem; border-radius:999px; background:rgba(251,146,60,.14); color:#fb923c; border:1px solid rgba(251,146,60,.35); white-space:nowrap; }
+.inc-pill-ended { display:inline-block; padding:1px 8px; margin-bottom:.2rem; color:var(--text-muted); background:rgba(139,148,158,.12); border:1px solid var(--border); border-radius:999px; font-size:.72rem; font-weight:600; white-space:nowrap; }
+.inc-pill-open { display:inline-block; padding:1px 8px; margin-bottom:.2rem; color:#f59e0b; background:rgba(245,158,11,.12); border:1px solid rgba(245,158,11,.35); border-radius:999px; font-size:.72rem; font-weight:600; white-space:nowrap; }
 .inc-cat { display:inline-block; font-size:.72rem; font-weight:700; padding:.1rem .5rem; border-radius:999px; white-space:nowrap; }
 .inc-cat-dong  { background:rgba(251,191,36,.15); color:#fbbf24; border:1px solid rgba(251,191,36,.3); }
 .inc-cat-vachaam { background:rgba(248,81,73,.15); color:var(--red); border:1px solid rgba(248,81,73,.3); }
@@ -28,7 +36,7 @@ table.inc-table { min-width:920px; }
 .inc-sev-3 { background:rgba(251,146,60,.15); color:#fb923c; border:1px solid rgba(251,146,60,.3); }
 .inc-sev-4 { background:rgba(248,81,73,.15); color:var(--red); border:1px solid rgba(248,81,73,.3); }
 .inc-slot { font-size:.72rem; color:var(--text-muted); white-space:nowrap; }
-.inc-content { max-width:420px; white-space:pre-wrap; word-break:break-word; }
+.inc-content .inc-text { white-space:pre-wrap; }
 .inc-actions { white-space:nowrap; text-align:right; }
 .inc-empty { text-align:center; color:var(--text-muted); padding:2.5rem; font-size:.85rem; }
 
@@ -44,6 +52,28 @@ table.inc-table { min-width:920px; }
 .imp-errlist { max-height:180px; overflow-y:auto; font-size:.76rem; color:var(--text-muted);
   background:var(--bg); border:1px solid var(--border); border-radius:var(--radius); padding:.5rem .7rem; margin-top:.5rem; }
 .imp-errlist div { padding:.15rem 0; }
+
+[data-theme="light"] .inc-cat-dong, [data-theme="light"] .inc-sev-2 { color:#8a5a00; }
+[data-theme="light"] .inc-sev-1 { color:#1a7f37; }
+[data-theme="light"] .inc-sev-3, [data-theme="light"] .inc-risk { color:#b45309; }
+[data-theme="light"] .inc-pill-open { color:#a15c00; }
+
+/* Narrow screens: one card per incident instead of a sideways-scrolling table. */
+@media (max-width:1080px) {
+  table.inc-table { min-width:0; display:block; }
+  .inc-table thead { display:none; }
+  .inc-table tbody { display:block; }
+  .inc-table tr { display:grid; grid-template-columns:1fr auto; gap:.35rem .7rem; padding:.75rem .8rem; border-bottom:1px solid var(--border); }
+  .inc-table td { display:block; padding:0; border:0; }
+  .inc-table td.inc-c-time    { grid-area:1 / 1; }
+  .inc-table td.inc-c-kind    { grid-area:1 / 2; justify-self:end; }
+  .inc-badges { flex-direction:row; align-items:center; }
+  .inc-table td.inc-content   { grid-area:2 / 1 / 3 / 3; }
+  .inc-table td.inc-c-place   { grid-area:3 / 1 / 4 / 3; }
+  .inc-table td.inc-c-status  { grid-area:4 / 1; }
+  .inc-table td.inc-actions   { grid-area:4 / 2; align-self:end; }
+  .inc-table td.inc-empty     { grid-column:1 / 3; padding:2rem 0; }
+}
 
 @media (max-width:768px) {
   .topbar { flex-wrap:wrap; height:auto !important; padding:8px 12px !important; gap:6px; }
@@ -172,31 +202,30 @@ table.inc-table { min-width:920px; }
       <input type="search" id="fQ" placeholder="Tìm nội dung / vị trí…" autocomplete="off" readonly onfocus="this.removeAttribute('readonly')" style="min-width:180px">
       <button class="btn btn-ghost btn-sm" onclick="applyFilters()">🔍 Lọc</button>
       <button class="btn btn-ghost btn-sm" onclick="resetFilters()">↺ Hôm nay</button>
-      <span class="spacer"></span>
+      <div class="inc-tools">
       <span class="inc-count" id="incCount">—</span>
       <button class="btn btn-ghost btn-sm" onclick="exportExcel(this)">⬇ Xuất Excel</button>
       <button class="btn btn-ghost btn-sm" id="btnImport" style="display:none" onclick="openImportModal()">⬆ Import Excel</button>
       <button class="btn btn-ghost btn-sm" id="btnSlotCfg" style="display:none" onclick="openSlotModal()">⏰ Khung giờ</button>
       <button class="btn btn-primary btn-sm" onclick="openAddModal()">+ Thêm sự cố</button>
+      </div>
     </div>
 
     <div class="card">
       <div class="inc-table-wrap">
         <table class="inc-table">
+          <colgroup>
+            <col style="width:112px"><col style="width:100px"><col><col style="width:180px"><col style="width:134px"><col style="width:116px">
+          </colgroup>
           <thead><tr>
-            <th style="width:130px">Thời gian</th>
-            <th style="width:110px">Thể loại</th>
-            <th style="width:70px">Mức độ</th>
+            <th>Thời gian</th>
+            <th>Loại · Mức</th>
             <th>Nội dung sự việc, tình trạng xử lý</th>
-            <th style="width:170px">Đơn vị</th>
-            <th style="width:150px">Vị trí</th>
-            <th style="width:80px" title="Thuộc 28 vị trí có nguy cơ ùn tắc giao thông">⚠️ 28 điểm</th>
-            <th style="width:110px">Khung giờ</th>
-            <th style="width:150px" title="Từ lúc xảy ra đến lúc bấm ✓ kết thúc">Kéo dài</th>
-            <th style="width:140px">Ghi chú</th>
-            <th style="width:116px"></th>
+            <th>Vị trí · Đơn vị</th>
+            <th title="Từ lúc xảy ra đến lúc bấm ✓ kết thúc">Kéo dài</th>
+            <th></th>
           </tr></thead>
-          <tbody id="incBody"><tr><td colspan="11" class="inc-empty">Đang tải…</td></tr></tbody>
+          <tbody id="incBody"><tr><td colspan="6" class="inc-empty">Đang tải…</td></tr></tbody>
         </table>
       </div>
     </div>
@@ -453,12 +482,12 @@ function buildFilterParams() {
 
 async function applyFilters() {
   const body = document.getElementById('incBody');
-  body.innerHTML = '<tr><td colspan="11" class="inc-empty">Đang tải…</td></tr>';
+  body.innerHTML = '<tr><td colspan="6" class="inc-empty">Đang tải…</td></tr>';
   try {
     const list = await apiFetch('/api/incidents?' + buildFilterParams().toString());
     renderTable(list || []);
   } catch (e) {
-    body.innerHTML = `<tr><td colspan="11" class="inc-empty">Lỗi tải dữ liệu: ${esc(e.message)}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="6" class="inc-empty">Lỗi tải dữ liệu: ${esc(e.message)}</td></tr>`;
   }
 }
 
@@ -497,33 +526,34 @@ function renderTable(list) {
   document.getElementById('incCount').textContent = list.length + ' sự cố';
   const body = document.getElementById('incBody');
   if (!list.length) {
-    body.innerHTML = '<tr><td colspan="11" class="inc-empty">Không có sự cố nào khớp bộ lọc.</td></tr>';
+    body.innerHTML = '<tr><td colspan="6" class="inc-empty">Không có sự cố nào khớp bộ lọc.</td></tr>';
     return;
   }
   body.innerHTML = list.map((inc, i) => `
     <tr>
-      <td>${esc(fmtDateTime(inc.time))}</td>
-      <td><span class="inc-cat ${catClass(inc.category)}">${esc(inc.category)}</span></td>
-      <td>${inc.severity ? `<span class="inc-sev inc-sev-${inc.severity}">${inc.severity}</span>` : ''}</td>
-      <td class="inc-content">${esc(inc.content)}</td>
-      <td>${esc(inc.unit)}</td>
-      <td>${esc(inc.location)}</td>
-      <td style="text-align:center" title="${inc.congestion_risk_point ? 'Thuộc 28 vị trí có nguy cơ ùn tắc giao thông' : ''}">${inc.congestion_risk_point ? '⚠️' : ''}</td>
-      <td class="inc-slot">${esc(inc.time_slot)}</td>
-      <td>${durationCell(inc)}</td>
-      <td>${esc(inc.note || '')}</td>
+      <td class="inc-c-time">
+        <div class="inc-main">${esc(fmtDateTime(inc.time))}</div>
+        <div class="inc-sub">${esc(inc.time_slot)}</div>
+      </td>
+      <td class="inc-c-kind">
+        <div class="inc-badges">
+          <span class="inc-cat ${catClass(inc.category)}">${esc(inc.category)}</span>
+          ${inc.severity ? `<span class="inc-sev inc-sev-${inc.severity}" title="Mức độ ${inc.severity}">${inc.severity}</span>` : ''}
+        </div>
+      </td>
+      <td class="inc-content">
+        <div class="inc-text">${esc(inc.content)}</div>
+        ${inc.note ? `<div class="inc-sub">Ghi chú: ${esc(inc.note)}</div>` : ''}
+      </td>
+      <td class="inc-c-place">
+        <div class="inc-main">${esc(inc.location)}</div>
+        <div class="inc-sub">${esc(inc.unit)}</div>
+        ${inc.congestion_risk_point ? '<span class="inc-risk" title="Thuộc 28 vị trí có nguy cơ ùn tắc giao thông">⚠️ 28 điểm</span>' : ''}
+      </td>
+      <td class="inc-c-status">${durationCell(inc)}</td>
       <td class="inc-actions">
         <button class="btn btn-ghost btn-sm" style="padding:2px 7px" title="Sửa" onclick="openEditModal(${i})">✎</button>
-        ${inc.end_time
-          // Already-ended status: deliberately NOT styled like the action
-          // button below (muted gray pill + "Đã kết thúc" text, not a bare
-          // green ✓) — the two used to differ only by background/border
-          // opacity (.12 vs .15, .3 vs .35), invisible at table-row glance
-          // and reported as hard to tell apart from the live "Kết thúc sự
-          // cố" button. Same neutral-pill treatment .inc-cat-khac already
-          // uses elsewhere in this file for "nothing to act on here".
-          ? `<span style="display:inline-block;padding:2px 8px;color:var(--text-muted);background:rgba(139,148,158,.12);border:1px solid var(--border);border-radius:999px;font-size:.72rem;font-weight:600;white-space:nowrap" title="Đã kết thúc lúc ${esc(fmtDateTime(inc.end_time))}${inc.ended_by ? ' bởi ' + esc(inc.ended_by) : ''}">✓ Đã kết thúc</span>`
-          : `<button class="btn btn-sm" style="padding:2px 7px;color:var(--green);background:rgba(63,185,80,.15);border:1px solid rgba(63,185,80,.35)" title="Kết thúc sự cố" onclick="endIncident(${i})">✓</button>`}
+        ${inc.end_time ? '' : `<button class="btn btn-sm" style="padding:2px 7px;color:var(--green);background:rgba(63,185,80,.15);border:1px solid rgba(63,185,80,.35)" title="Kết thúc sự cố" onclick="endIncident(${i})">✓</button>`}
         <button class="btn btn-danger btn-sm" style="padding:2px 7px" title="Xoá" onclick="deleteIncident(${i})">✕</button>
       </td>
     </tr>`).join('');
@@ -540,11 +570,15 @@ function fmtDurMin(min) {
   return d + ' ngày' + (h ? ' ' + h + ' giờ' : '');
 }
 function durationCell(inc) {
-  if (inc.duration_min != null) {
-    return `<b title="Kết thúc lúc ${esc(fmtDateTime(inc.end_time))}${inc.ended_by ? ' bởi ' + esc(inc.ended_by) : ''}">${esc(fmtDurMin(inc.duration_min))}</b>`;
+  // Ended incidents get a muted pill here (not next to the buttons), so it can't be mistaken for the ✓ button.
+  if (inc.end_time) {
+    const who = `Đã kết thúc lúc ${esc(fmtDateTime(inc.end_time))}${inc.ended_by ? ' bởi ' + esc(inc.ended_by) : ''}`;
+    const dur = inc.duration_min != null
+      ? `<div class="inc-main">${esc(fmtDurMin(inc.duration_min))}</div>`
+      : '<div class="inc-sub" title="Đã đóng nhưng không ghi nhận giờ kết thúc (đóng hàng loạt khi nâng cấp)">không rõ thời lượng</div>';
+    return `<span class="inc-pill-ended" title="${who}">✓ Đã kết thúc</span>${dur}`;
   }
-  if (inc.end_time) return '<span style="color:var(--text-muted)" title="Đã đóng nhưng không ghi nhận giờ kết thúc (đóng hàng loạt khi nâng cấp)">—</span>';
-  return `<span style="color:#f59e0b" title="Chưa bấm kết thúc">⏳ đang diễn ra${inc.open_min != null ? ' · ' + esc(fmtDurMin(inc.open_min)) : ''}</span>`;
+  return `<span class="inc-pill-open" title="Chưa bấm kết thúc">⏳ Đang diễn ra</span>${inc.open_min != null ? `<div class="inc-main">${esc(fmtDurMin(inc.open_min))}</div>` : ''}`;
 }
 
 // ── Add/Edit modal ──

@@ -578,6 +578,18 @@ function initChangePasswordModal() {
 // initApp(requiredTab?) — call at top of every protected page.
 // requiredTab: the tab key this page requires (e.g. 'cameras', 'map').
 // If the user lacks that tab they are redirected to their first permitted page.
+// The API lab link is built here (not written into every page's sidebar) so that
+// it only ever exists in an administrator's menu.
+function addAdminNavItems() {
+  const before = document.querySelector('.sidebar-nav a[href="/admin.html"]');
+  if (!before || document.querySelector('.sidebar-nav a[href="/itslab.html"]')) return;
+  const a = document.createElement('a');
+  a.href = '/itslab.html';
+  a.className = 'nav-item' + (location.pathname === '/itslab.html' ? ' active' : '');
+  a.innerHTML = '<svg viewBox="0 0 20 20" fill="currentColor"><path fill-rule="evenodd" d="M7 2a1 1 0 000 2v4.586l-3.707 5.707A2.5 2.5 0 005.4 18h9.2a2.5 2.5 0 002.107-3.707L13 8.586V4a1 1 0 100-2H7zm2 2h2v5.293l.16.247L12.57 12H7.43l1.41-2.46.16-.247V4z" clip-rule="evenodd"/></svg> Thử nghiệm API';
+  before.parentNode.insertBefore(a, before);
+}
+
 async function initApp(requiredTab) {
   const token = getToken();
 
@@ -642,6 +654,7 @@ async function initApp(requiredTab) {
 
   // Show admin-only nav items
   if (isAdmin()) document.body.classList.add('is-admin');
+  if (isAdmin()) addAdminNavItems();
 
   // Show tab-gated nav items for users who have those tabs
   document.querySelectorAll('[data-tab-require]').forEach(el => {
