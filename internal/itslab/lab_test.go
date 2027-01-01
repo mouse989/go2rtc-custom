@@ -301,3 +301,34 @@ func TestReconcile(t *testing.T) {
 	}
 	assertNoSecrets(t)
 }
+
+// The first real run returned an empty map: the run must say so and still read
+// what it can.
+func TestEmptyLayers(t *testing.T) {
+	reset(t)
+	mockEmptyLayers = true
+	defer func() { mockEmptyLayers = false }()
+	m := startMocks()
+	defer m.close()
+	configure(t, m, mockPass)
+
+	j := runTemplate(t, "basic", nil)
+	out := checks(j)
+	t.Log("\n" + out)
+	for _, want := range []string{"máy chủ trả lớp rỗng", "7008 — danh sách tủ rỗng", "chưa đối soát được", "Tham số detail của biểu đồ"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing %q", want)
+		}
+	}
+	var names []string
+	for name := range files(t) {
+		names = append(names, name)
+	}
+	all := strings.Join(names, " ")
+	for _, want := range []string{"trang_sau_dang_nhap.html", "phan_hoi_lop_rong.txt", "pha_den_7008.csv", "nhom_den.json"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("file %s not saved: %s", want, all)
+		}
+	}
+	assertNoSecrets(t)
+}

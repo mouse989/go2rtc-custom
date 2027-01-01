@@ -23,6 +23,11 @@ type Omnia struct {
 	user     string
 	pass     string
 	clientIP string
+
+	// Landing is the page the server showed after login; LandingBlocked names a
+	// redirect target outside the allowlist, if the server sent us to one.
+	Landing        []byte
+	LandingBlocked string
 }
 
 const loginPage = "/Frontend/2/Default.aspx"
@@ -142,18 +147,30 @@ func (o *Omnia) Login(ctx context.Context) error {
 		return err
 	}
 	at, _ := url.Parse(page)
-	for hop := 0; hop < 10 && r.status >= 300 && r.status < 400 && !o.loggedIn(); hop++ {
+	// Follow the whole chain, even once the cookies exist: the map layers and the
+	// corridor list stay empty until the landing page has been opened.
+	for hop := 0; hop < 10 && r.status >= 300 && r.status < 400; hop++ {
 		next, err := at.Parse(r.location)
 		if err != nil {
 			break
 		}
 		at = next
 		if r, err = send(ctx, o.c.http, "GET", at.String(), nil, nil); err != nil {
+			if errors.Is(err, ErrBlocked) && o.loggedIn() {
+				o.LandingBlocked = next.Path
+				return nil
+			}
 			return err
 		}
 	}
 	if !o.loggedIn() {
 		return ErrBadLogin
+	}
+	if r.status == 200 {
+		o.Landing = r.body
+		for _, k := range []string{"__VIEWSTATE", "__EVENTVALIDATION"} {
+			o.c.secret(hiddenFields(string(r.body))[k])
+		}
 	}
 	return nil
 }
@@ -244,6 +261,7 @@ type Layer struct {
 	Changed     any       `json:"changed"`
 	HashAllData string    `json:"hashAllData"`
 	Features    []Feature `json:"features"`
+	Raw         []byte    `json:"-"`
 }
 
 // Feature is one object on the map; Properties keeps every field the server sent.
@@ -297,7 +315,7 @@ func (o *Omnia) Layer(ctx context.Context, layer, hash string) (*Layer, error) {
 	if err != nil {
 		return nil, err
 	}
-	l := &Layer{}
+	l := &Layer{Raw: b}
 	if err := json.Unmarshal(b, l); err != nil {
 		return nil, fmt.Errorf("lớp %s không phải JSON: %s", layer, Snippet(b, 160))
 	}

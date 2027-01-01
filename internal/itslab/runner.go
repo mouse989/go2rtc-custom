@@ -55,15 +55,16 @@ type Run struct {
 
 	omniaPass, vdsPass string
 
-	omnia     *its.Omnia
-	omniaErr  error
-	calendar  *its.Calendar
-	calErr    error
-	vds       *its.NeoVDS
-	vdsErr    error
-	layer     *its.Layer
-	zones     []vdsZone
-	secretsFn []func() []string
+	omnia                *its.Omnia
+	omniaErr             error
+	calendar             *its.Calendar
+	calErr               error
+	vds                  *its.NeoVDS
+	vdsErr               error
+	layer                *its.Layer
+	zones                []vdsZone
+	detailDone, detailOK bool
+	secretsFn            []func() []string
 }
 
 var (
