@@ -30,6 +30,9 @@ const (
 
 const omniaBase = "/Omnia/WebDesktopApp"
 
+// mockEmptyLayers makes every map layer empty.
+var mockEmptyLayers bool
+
 func mockOmnia() http.Handler {
 	mux := http.NewServeMux()
 	login := omniaBase + "/Frontend/2/Default.aspx"
@@ -52,6 +55,8 @@ func mockOmnia() http.Handler {
 		http.SetCookie(w, &http.Cookie{Name: ".ASPXAUTH", Value: mockAuth, Path: "/"})
 		http.Redirect(w, r, omniaBase+"/Default.aspx", http.StatusFound)
 	})
+	// Like the real server: the session is only usable after the landing page.
+	var landed sync.Map
 	handle := func(path string, h http.HandlerFunc) {
 		mux.HandleFunc(path, func(w http.ResponseWriter, r *http.Request) {
 			if !authed(r) {
@@ -61,6 +66,11 @@ func mockOmnia() http.Handler {
 			h(w, r)
 		})
 	}
+	handle(omniaBase+"/Default.aspx", func(w http.ResponseWriter, r *http.Request) {
+		c, _ := r.Cookie(".ASPXAUTH")
+		landed.Store(c.Value, true)
+		fmt.Fprint(w, `<html>ban do</html>`)
+	})
 	handle(omniaBase+"/ServerTimeHandler.ashx", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("client_ip") == "" {
 			http.Error(w, "Object reference not set", 500)
@@ -71,6 +81,10 @@ func mockOmnia() http.Handler {
 	handle(omniaBase+"/RealTime.ashx", func(w http.ResponseWriter, r *http.Request) {})
 	handle(omniaBase+"/MapViewHandler.ashx", func(w http.ResponseWriter, r *http.Request) {
 		hash := r.URL.Query().Get("hashAllData")
+		if _, ok := landed.Load(mockAuth); !ok || mockEmptyLayers {
+			fmt.Fprint(w, `{"type":"FeatureCollection","features":[],"hashAllData":"E","changed":"true"}`)
+			return
+		}
 		if r.URL.Query().Get("layerid") == "detectionunits" {
 			du := func(code, desc, status string, x float64) map[string]any {
 				return map[string]any{"geometry": map[string]any{"coordinates": []float64{x, 1207559.93}},
@@ -297,6 +311,7 @@ func mockVDS() http.Handler {
 				Filters []struct {
 					ZoneID string `json:"zoneId"`
 				} `json:"filters"`
+				Detail string `json:"detail"` // a boolean is refused, as on the real server
 			}
 			if json.NewDecoder(r.Body).Decode(&in) != nil || len(in.Filters) == 0 || r.Header.Get("Authorization") != "Bearer "+mockAccess {
 				http.Error(w, "bad", 400)

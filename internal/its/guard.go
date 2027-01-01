@@ -187,7 +187,7 @@ func send(ctx context.Context, c *http.Client, method, rawURL string, header map
 	res, err := c.Do(req)
 	if err != nil {
 		if errors.Is(err, ErrBlocked) {
-			return reply{}, fmt.Errorf("%s", cleanNetError(err))
+			return reply{}, fmt.Errorf("%w%s", ErrBlocked, strings.TrimPrefix(cleanNetError(err), ErrBlocked.Error()))
 		}
 		return reply{}, errors.New("lỗi kết nối: " + cleanNetError(err))
 	}

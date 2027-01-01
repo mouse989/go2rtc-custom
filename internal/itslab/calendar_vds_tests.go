@@ -538,6 +538,9 @@ func vdsData(r *Run) {
 	minutes = max(0, min(minutes, 30))
 	end := time.Now().Add(time.Duration(minutes) * time.Minute)
 
+	if !r.chartDetail(n, zones) {
+		return
+	}
 	rows := map[string][]string{} // zone|timestamp → row, so overlapping windows do not duplicate
 	for round := 1; ; round++ {
 		for _, z := range zones {
@@ -658,7 +661,66 @@ func vdsData(r *Run) {
 		case <-time.After(time.Until(next)):
 		}
 	}
-	r.Check("Thu lưu lượng", "ok", "%d dòng phút của %d điểm", len(rows), len(zones))
+	status := "ok"
+	if len(rows) == 0 {
+		status = "fail"
+	}
+	r.Check("Thu lưu lượng", status, "%d dòng phút của %d điểm", len(rows), len(zones))
+}
+
+// The specification sends "detail": true, which the real server refuses because it
+// expects a string. It does not say which, so try these and keep the first that
+// returns vehicle counts split by zone.
+var detailVariants = []string{"", "true", "false", "minute"}
+
+func (r *Run) chartDetail(n *its.NeoVDS, zones []vdsZone) bool {
+	if r.detailDone {
+		return r.detailOK
+	}
+	r.detailDone = true
+	var filters []its.ZoneFilter
+	for _, z := range zones[:min(2, len(zones))] {
+		filters = append(filters, its.ZoneFilter{ZoneID: z.ID, Lanes: its.Lanes(z.Lanes)})
+	}
+	var tried []string
+	best, found, split := "", false, false
+	for i, v := range detailVariants {
+		name := "không gửi"
+		if v != "" {
+			name = strconv.Quote(v)
+		}
+		n.Detail = v
+		b, err := n.Chart(r.ctx, "vehicle-chart", filters)
+		if err != nil {
+			tried = append(tried, fmt.Sprintf("detail %s: %v", name, err))
+			continue
+		}
+		r.SaveRaw(fmt.Sprintf("thu_detail_%d.json", i), b)
+		_, series, err := parseChart(b)
+		byZone := 0
+		for _, s := range series {
+			if s.ID != "" {
+				byZone++
+			}
+		}
+		tried = append(tried, fmt.Sprintf("detail %s: %d chuỗi, %d có mã điểm", name, len(series), byZone))
+		if err == nil && len(series) > 0 && (!found || (byZone > 0 && !split)) {
+			best, found, split = v, true, byZone > 0
+		}
+		if split {
+			break
+		}
+	}
+	n.Detail = best
+	r.detailOK = found
+	status := "ok"
+	if !found {
+		status = "fail"
+	} else if !split {
+		status = "warn"
+	}
+	r.Check("Tham số detail của biểu đồ", status, "%s", strings.Join(tried, " · "))
+	return found
 }
 
 // vdsBatch answers: does a request for two zones return them separately?
@@ -673,6 +735,9 @@ func vdsBatch(r *Run) {
 	}
 	if len(zones) < 2 {
 		r.Check("Gọi theo lô", "fail", "cần 2 điểm")
+		return
+	}
+	if !r.chartDetail(n, zones) {
 		return
 	}
 	a, b := zones[0], zones[1]

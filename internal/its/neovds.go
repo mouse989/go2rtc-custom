@@ -28,6 +28,10 @@ type NeoVDS struct {
 	expires              time.Time
 	ExpiresIn, RefreshIn int
 	Roles                []string
+
+	// Detail is the "detail" member of a chart request, left out when empty. The
+	// specification shows a boolean; the server only accepts a string.
+	Detail string
 }
 
 // NeoConfig configures a NeoVDS session.
@@ -320,6 +324,10 @@ func Lanes(total int) []int {
 
 // Chart queries one dashboard chart (last 60 minutes) for the given zones.
 func (n *NeoVDS) Chart(ctx context.Context, chart string, zones []ZoneFilter) ([]byte, error) {
-	body, _ := json.Marshal(map[string]any{"filters": zones, "detail": true})
+	in := map[string]any{"filters": zones}
+	if n.Detail != "" {
+		in["detail"] = n.Detail
+	}
+	body, _ := json.Marshal(in)
 	return n.api(ctx, "POST", "/api/data/dashboard/"+chart, nil, body)
 }

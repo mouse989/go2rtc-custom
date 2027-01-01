@@ -1,10 +1,12 @@
 package itslab
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -14,6 +16,8 @@ import (
 
 	"github.com/AlexxIT/go2rtc/internal/its"
 )
+
+var reAlarmCount = regexp.MustCompile(`count["']?\s*:\s*(\d+)`)
 
 var vnTime = time.FixedZone("ICT", 7*3600)
 
@@ -68,6 +72,9 @@ func omniaConn(r *Run) {
 		return
 	}
 	r.Check("Đăng nhập Omnia", "ok", "có đủ cookie %s", strings.Join(o.CookieNames(), ", "))
+	if o.LandingBlocked != "" {
+		r.Check("Trang sau đăng nhập", "warn", "máy chủ chuyển tới %s — trang này chưa nằm trong danh sách được đọc; gửi kết quả này để bổ sung", o.LandingBlocked)
+	}
 	if strings.HasPrefix(r.cfg.OmniaURL, "http://") {
 		r.Check("Bảo mật đường truyền", "warn", "Omnia dùng HTTP: mật khẩu đi dạng rõ trong mạng nội bộ")
 	}
@@ -146,7 +153,14 @@ func omniaLayers(r *Run) {
 		return
 	}
 	o := r.omnia
-	r.Check("Danh sách tủ đèn", "ok", "%d tủ", len(l.Features))
+	if len(l.Features) == 0 {
+		// Keep what was received, and the page after login, to find out why.
+		r.Check("Danh sách tủ đèn", "fail", "máy chủ trả lớp rỗng (đã lưu phản hồi và trang sau đăng nhập để tìm nguyên nhân)")
+		r.SaveText("phan_hoi_lop_rong.txt", string(l.Raw))
+		r.SaveText("trang_sau_dang_nhap.html", string(o.Landing))
+	} else {
+		r.Check("Danh sách tủ đèn", "ok", "%d tủ", len(l.Features))
+	}
 	r.expect("Số tủ", len(l.Features), 455)
 	rows := [][]string{}
 	mismatch, noPos := 0, 0
@@ -161,10 +175,12 @@ func omniaLayers(r *Run) {
 		}
 	}
 	r.SaveCSV("tu_den.csv", append(slices.Clone(controllerColumns), "lat", "lon"), rows)
-	r.Check("Trạng thái tủ", "ok", "%s", distribution(l.Features, "controllerstatus"))
-	r.Check("Chế độ vận hành", "ok", "%s", distribution(l.Features, "controlleroperationmode"))
-	r.Check("Kết nối RSU", "ok", "%s", distribution(l.Features, "roadsideunitstatus"))
-	r.Check("Tủ có intersectionid khác roadsideunitid", "ok", "%d tủ (phải tra nhánh vào theo intersectionid; tài liệu ghi 58)", mismatch)
+	if len(l.Features) > 0 {
+		r.Check("Trạng thái tủ", "ok", "%s", distribution(l.Features, "controllerstatus"))
+		r.Check("Chế độ vận hành", "ok", "%s", distribution(l.Features, "controlleroperationmode"))
+		r.Check("Kết nối RSU", "ok", "%s", distribution(l.Features, "roadsideunitstatus"))
+		r.Check("Tủ có intersectionid khác roadsideunitid", "ok", "%d tủ (phải tra nhánh vào theo intersectionid; tài liệu ghi 58)", mismatch)
+	}
 	if noPos > 0 {
 		r.Check("Tủ không có tọa độ", "warn", "%d tủ", noPos)
 	}
@@ -186,7 +202,11 @@ func omniaLayers(r *Run) {
 			r.Check("Lớp "+layer, "fail", "%v", err)
 			continue
 		}
-		r.Check("Lớp "+layer, "ok", "%d đối tượng", len(x.Features))
+		status := "ok"
+		if len(x.Features) == 0 {
+			status = "warn"
+		}
+		r.Check("Lớp "+layer, status, "%d đối tượng", len(x.Features))
 		if layer == "detectionunits" {
 			r.expect("Số thiết bị dò xe trên Omnia", len(x.Features), 400)
 		}
@@ -196,11 +216,23 @@ func omniaLayers(r *Run) {
 	}
 }
 
+// fallbackController is the worked example of the specification.
+const fallbackController = 7008
+
 // pickController returns the requested id, or a healthy centralised controller.
 func (r *Run) pickController(want string) (id, intersection int, ok bool) {
 	l, ok := r.controllers()
 	if !ok {
 		return 0, 0, false
+	}
+	if len(l.Features) == 0 {
+		// The map is empty but one controller can still be read by its number.
+		id, err := strconv.Atoi(want)
+		if err != nil {
+			id = fallbackController
+		}
+		r.Check("Tủ được thử", "warn", "%d — danh sách tủ rỗng nên thử theo mã, bỏ qua phần tra nút giao", id)
+		return id, 0, true
 	}
 	var fallback *its.Feature
 	for i := range l.Features {
@@ -248,6 +280,9 @@ func omniaController(r *Run) {
 	r.SaveText("cau_hinh_tu.txt", scripts)
 	st, err := o.ControllerStatus(r.ctx, id)
 	r.Result("Trạng thái tóm tắt", err, "%s", strings.Join(st, " | "))
+	if iid == 0 {
+		return
+	}
 	mv, bad, err := o.Movements(r.ctx, iid)
 	if r.Result("Nhánh vào UTOPIA", err, "%d nhánh (%d dòng không đọc được)", len(mv), bad) {
 		r.SaveJSON("nhanh_vao.json", mv)
@@ -347,6 +382,10 @@ func omniaAlarms(r *Run) {
 			continue
 		}
 		var list []map[string]any
+		if len(bytes.TrimSpace(b)) == 0 {
+			r.Check(kind, "ok", "0 cảnh báo (phản hồi rỗng)")
+			continue
+		}
 		if json.Unmarshal(b, &list) != nil {
 			r.Check(kind, "warn", "phản hồi không phải danh sách JSON (đã lưu mẫu)")
 			r.SaveText(kind+".txt", string(b))
@@ -363,7 +402,12 @@ func omniaAlarms(r *Run) {
 	}
 	for _, action := range []string{"getactivealarms", "getactivesystemalarms", "getnewevents"} {
 		b, err := o.RealTime(r.ctx, action)
-		if r.Result("RealTime "+action, err, "%d byte", len(b)) {
+		detail := fmt.Sprintf("%d byte", len(b))
+		// The reply is a JavaScript literal such as [{count:276}], not JSON.
+		if m := reAlarmCount.FindSubmatch(b); m != nil {
+			detail = string(m[1]) + " cảnh báo đang hiệu lực"
+		}
+		if r.Result("RealTime "+action, err, "%s", detail) {
 			r.SaveRaw("realtime_"+action+".json", b)
 		}
 	}
@@ -387,6 +431,9 @@ func omniaCorridors(r *Run) {
 		return
 	}
 	r.SaveRaw("tsd_danh_sach.json", b)
+	if len(bytes.TrimSpace(b)) == 0 {
+		r.Check("Danh sách tuyến TSD", "fail", "máy chủ trả phản hồi rỗng")
+	}
 	var list map[string]any
 	if json.Unmarshal(b, &list) == nil {
 		items, _ := list["list"].([]any)
@@ -399,7 +446,7 @@ func omniaCorridors(r *Run) {
 		r.SaveCSV("tsd_tuyen.csv", []string{"ma", "ten", "toc_do", "so_nut", "dai_m"}, rows)
 		r.Check("Danh sách tuyến TSD", "ok", "%d cấu hình", len(rows))
 		r.expect("Số cấu hình tuyến TSD", len(rows), 98)
-	} else {
+	} else if len(bytes.TrimSpace(b)) > 0 {
 		r.Check("Danh sách tuyến TSD", "warn", "phản hồi không đúng dạng JSON (đã lưu mẫu)")
 	}
 	r.corridors(o)

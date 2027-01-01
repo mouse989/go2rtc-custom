@@ -69,6 +69,10 @@ func vdsReconcile(r *Run) {
 		r.Check("Thiết bị dò xe trên Omnia", "fail", "%v", err)
 		return
 	}
+	if len(layer.Features) == 0 {
+		r.Check("Đối soát VDS ↔ Omnia", "fail", "Omnia trả 0 thiết bị dò xe nên chưa đối soát được")
+		return
+	}
 	zones, err := r.vdsZones(n)
 	if err != nil {
 		r.Check("Danh mục điểm đo", "fail", "%v", err)
@@ -234,6 +238,15 @@ func vdsNetwork(r *Run) {
 	zones, err := r.vdsZones(n)
 	if err != nil {
 		r.Check("Danh mục điểm đo", "fail", "%v", err)
+		return
+	}
+	var running []vdsZone
+	for _, z := range zones {
+		if z.Status == "running" {
+			running = append(running, z)
+		}
+	}
+	if len(running) > 0 && !r.chartDetail(n, running) {
 		return
 	}
 	totals := map[string]*[4]float64{}
